@@ -137,7 +137,7 @@ fn update(list: &mut Vec<Friend>, name: String, online: bool, game: Option<Strin
 /// A game id as players know it: the catalog's name (the launcher's cache), else the id.
 pub fn game_name(id: &str) -> String {
     if id == crate::GAME_ID {
-        return "Minecraft".into();
+        return "Horizon".into();
     }
     warpzone_kit::warp::catalog::load()
         .into_iter()
@@ -160,7 +160,7 @@ mod tests {
         update(&mut list, "Bob".into(), true, None);
         assert_eq!(list[0].game.as_deref(), Some("horizon"));
         assert!(list[1].online);
-        assert_eq!(game_name("horizon"), "Minecraft");
+        assert_eq!(game_name("horizon"), "Horizon");
     }
 }
 

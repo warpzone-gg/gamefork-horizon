@@ -17,7 +17,7 @@ Android (phone or tablet): the app cannot prepare the files itself. On this PC r
   horizon-client --export-android
 (Windows: horizon-client.exe --export-android). It writes Horizon-26.3-android.zip into your
 Downloads folder. Bring it to the phone (Warpzone launcher: Send to my other devices, a USB
-cable or a cloud folder), tap it in the Files app and open it with "Minecraft", or share it to
+cable or a cloud folder), tap it in the Files app and open it with "Horizon", or share it to
 the app. It is imported once (about 700 MB).
 
 Not an official Minecraft product. Not approved by or associated with Mojang or Microsoft.

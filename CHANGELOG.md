@@ -1,5 +1,10 @@
 # Horizon on Warpzone: what's new
 
+## 0.2.28
+
+- Android: the app is now called Horizon on the home screen and in its own texts (it was labelled "Minecraft"). Open the game-files zip with "Horizon" from now on.
+- The friend list shows friends playing this game as "Horizon".
+
 ## 0.2.27
 
 - Horizon for Warpzone is now public: its source code and every release are on GitHub at https://github.com/warpzone-gg/gamefork-horizon, built for Linux, Windows, macOS, Android and PortMaster handhelds.

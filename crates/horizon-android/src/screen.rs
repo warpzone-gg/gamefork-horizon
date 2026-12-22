@@ -66,15 +66,15 @@ impl Text {
     fn missing_body(&self) -> [&'static str; 3] {
         if self.de {
             [
-                "Minecraft braucht dein eigenes Minecraft: Java Edition 26.3. Seine Dateien werden auf einem PC vorbereitet und hier einmal geöffnet.",
+                "Horizon braucht dein eigenes Minecraft: Java Edition 26.3. Seine Dateien werden auf einem PC vorbereitet und hier einmal geöffnet.",
                 "Am PC: Horizon einmal starten, dann „horizon-client --export-android“ ausführen. Das legt Horizon-26.3-android.zip in Downloads ab.",
-                "Bring die ZIP-Datei auf dieses Gerät (Warpzone: „An meine anderen Geräte senden“, USB-Kabel oder Cloud), tippe sie in der Dateien-App an und öffne sie mit Minecraft, oder teile sie mit Minecraft.",
+                "Bring die ZIP-Datei auf dieses Gerät (Warpzone: „An meine anderen Geräte senden“, USB-Kabel oder Cloud), tippe sie in der Dateien-App an und öffne sie mit Horizon, oder teile sie mit Horizon.",
             ]
         } else {
             [
-                "Minecraft needs your own Minecraft: Java Edition 26.3. Its files are prepared on a PC and opened here once.",
+                "Horizon needs your own Minecraft: Java Edition 26.3. Its files are prepared on a PC and opened here once.",
                 "On the PC: start Horizon once, then run \"horizon-client --export-android\". It saves Horizon-26.3-android.zip in Downloads.",
-                "Bring the zip to this device (Warpzone: \"Send to my other devices\", a USB cable or a cloud folder), tap it in the Files app and open it with Minecraft, or share it to Minecraft.",
+                "Bring the zip to this device (Warpzone: \"Send to my other devices\", a USB cable or a cloud folder), tap it in the Files app and open it with Horizon, or share it to Horizon.",
             ]
         }
     }
