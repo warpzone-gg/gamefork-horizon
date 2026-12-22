@@ -99,7 +99,7 @@ target/release/horizon-client
 ```
 
 Releases are built by [.github/workflows/warpzone-release.yml](.github/workflows/warpzone-release.yml) for every
-platform above when a `v*` tag is pushed; the Android APK is built with
+platform above when a `warpzone-v*` tag is pushed; the Android APK is built with
 [packaging/warpzone/android/build.sh](packaging/warpzone/android/build.sh). Changes this fork
 makes to Horizon's own files are marked with `Warpzone fork` comments.
 
