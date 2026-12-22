@@ -3,8 +3,11 @@
 #   warpzone-server check-games packaging/warpzone
 id = "horizon"
 name = "Horizon"
+# Warpzone 0.3.83: the game whose files this engine plays ("Engine for … game files"), so the
+# listing does not read as the original game. Needs wz >= 0.3.83 (see packaging/warpzone/wz-version).
+plays = "Minecraft: Java Edition"
 steamgriddb = 5248835   # Minecraft: Java Edition, https://www.steamgriddb.com/game/5248835
-tagline = "Minecraft: Java Edition 26.3 rewritten in Rust, with splitscreen and online play through Warpzone"
+tagline = "A Rust engine for Minecraft: Java Edition 26.3, with splitscreen and online play through Warpzone"
 description = """
 Horizon is Minecraft: Java Edition 26.3 rebuilt on a new engine in Rust, played from your own copy: the same worlds, rules and terrain, checked against the Java game.
 

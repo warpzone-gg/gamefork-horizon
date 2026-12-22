@@ -162,7 +162,8 @@ jobs:
           WARPZONE_PUBLISH_TOKEN: ${{ secrets.WARPZONE_PUBLISH_TOKEN }}
           WARPZONE_SERVER: https://warpzone.gg
         run: |
-          WZ=$(cat packaging/warpzone/warpzone-version)
+          # wz may be newer than warpzone-core (packaging/warpzone/wz-version, else warpzone-version).
+          WZ=$(cat packaging/warpzone/wz-version 2>/dev/null || cat packaging/warpzone/warpzone-version)
           U="https://github.com/warpzone-gg/warpzone/releases/download/v$WZ"
           curl -fsSL --retry 3 -o "$RUNNER_TEMP/wz" "$U/wz-$WZ-x86_64-unknown-linux-musl"
           curl -fsSL --retry 3 -o "$RUNNER_TEMP/SHA256SUMS" "$U/SHA256SUMS"
@@ -171,6 +172,13 @@ jobs:
           if curl -fsS "$WARPZONE_SERVER/api/v1/games/horizon/releases/$VERSION" > /dev/null 2>&1; then
             echo "$VERSION is on warpzone.gg already"; exit 0
           fi
+          # wz before 0.3.83 refuses the descriptor key `plays`: leave it out until wz-version is raised.
+          DESC=packaging/warpzone/horizon.toml
+          if [ "$(printf '%s\n' "$WZ" 0.3.83 | sort -V | head -n1)" != 0.3.83 ]; then
+            echo "::warning::wz $WZ is older than 0.3.83: publishing without plays"
+            mkdir -p "$RUNNER_TEMP/desc" && grep -v '^plays = ' "$DESC" > "$RUNNER_TEMP/desc/horizon.toml"
+            DESC="$RUNNER_TEMP/desc/horizon.toml"
+          fi
           "$RUNNER_TEMP/wz" publish horizon "$VERSION" --prerelease --notes NOTES.md \
-            --descriptor packaging/warpzone/horizon.toml $(ls assets/horizon-*)
+            --descriptor "$DESC" $(ls assets/horizon-*)
           curl -fsS "$WARPZONE_SERVER/api/v1/games/horizon/releases/$VERSION" | head -c 400
