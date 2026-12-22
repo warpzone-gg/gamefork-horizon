@@ -343,6 +343,7 @@ mod tests {
         let mut games = vec![LanGame {
             motd: "A".into(),
             address: "10.0.0.2:1".into(),
+            join: None,
         }];
         add_rooms(&mut games, &[room(1)]);
         add_rooms(&mut games, &[room(2)]);

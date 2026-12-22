@@ -2,9 +2,6 @@
 # Warpzone fork: builds one platform's release archive into dist/ (the release workflow,
 # .github/workflows/warpzone-release.yml, runs it once per platform; it works locally too).
 #   packaging/warpzone/ci/build.sh <linux|windows|macos|portmaster|android> <version>
-#   packaging/warpzone/ci/build.sh macos-arch <aarch64|x86_64>   # one Mac architecture's programs
-# (the workflow builds the two Mac architectures in jobs of their own; `macos` then takes their
-# programs from target/<arch>-apple-darwin/release when MACOS_PREBUILT=1)
 # Needs ext/warpzone (warpzone-core at packaging/warpzone/warpzone-version) and the exporter
 # bundle in exporters/ (packaging/warpzone/ci/fetch-inputs.sh fetches both). The game reaches
 # WARPZONE_DEFAULT_SERVER (https://warpzone.gg when unset).
@@ -50,25 +47,25 @@ windows)
   done
   ( cd dist && rm -f "$W.zip" && python3 -I -c 'import shutil,sys; shutil.make_archive(sys.argv[1], "zip", ".", sys.argv[1])' "$W" )
   ;;
-macos-arch)
-  MACOSX_DEPLOYMENT_TARGET=11.0 cargo build --release --locked --target "$VERSION-apple-darwin" "${BINS[@]}"
-  exit 0
-  ;;
 macos)
-  # Universal (Apple Silicon + Intel), built on a Mac, signed ad hoc (no notarization).
+  # Universal (Apple Silicon + Intel). On Linux cross-built with zig against stub frameworks
+  # (scripts/mac-cargo.sh; zig signs the arm64 programs ad hoc); on a Mac natively, signed ad hoc.
+  # Not notarized.
   wasm_std
-  export MACOSX_DEPLOYMENT_TARGET=11.0
-  if [ "${MACOS_PREBUILT:-}" != 1 ]; then
-    for a in aarch64 x86_64; do cargo build --release --locked --target "$a-apple-darwin" "${BINS[@]}"; done
-  fi
   U=target/universal-apple-darwin/release; mkdir -p "$U"
+  if [ "$(uname)" = Darwin ]; then
+    export MACOSX_DEPLOYMENT_TARGET=11.0
+    for a in aarch64 x86_64; do cargo build --release --locked --target "$a-apple-darwin" "${BINS[@]}"; done
+  else
+    for a in aarch64 x86_64; do scripts/mac-cargo.sh "$a" --release --locked "${BINS[@]}"; done
+  fi
   for b in "${PROGRAMS[@]}"; do
-    lipo -create -output "$U/$b" "target/aarch64-apple-darwin/release/$b" "target/x86_64-apple-darwin/release/$b"
-    codesign --force --sign - --identifier "gg.warpzone.horizon.${b#horizon-}" "$U/$b"
+    python3 -I scripts/fat-macho.py "$U/$b" arm64="target/aarch64-apple-darwin/release/$b" x86_64="target/x86_64-apple-darwin/release/$b"
+    chmod 755 "$U/$b"
+    if [ "$(uname)" = Darwin ]; then codesign --force --sign - --identifier "gg.warpzone.horizon.${b#horizon-}" "$U/$b"; fi
   done
   M="horizon-$VERSION-macos-universal"
   package "$U" "" "dist/$M"
-  for b in "${PROGRAMS[@]}"; do codesign --verify --strict "dist/$M/$b"; done
   COPYFILE_DISABLE=1 tar czf "dist/$M.tar.gz" -C dist "$M"
   ;;
 portmaster)

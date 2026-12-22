@@ -51,6 +51,10 @@ jobs:
             os: ubuntu-24.04
             asset: windows-x86_64.zip
             targets: x86_64-pc-windows-gnu
+          - platform: macos
+            os: ubuntu-24.04
+            asset: macos-universal.tar.gz
+            targets: aarch64-apple-darwin,x86_64-apple-darwin
           - platform: portmaster
             os: ubuntu-24.04
             asset: portmaster.zip
@@ -81,7 +85,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev
           if [ "${{ matrix.platform }}" = windows ]; then sudo apt-get install -y --no-install-recommends mingw-w64; fi
       - name: zig and cargo-zigbuild
-        if: matrix.platform == 'portmaster'
+        if: matrix.platform == 'portmaster' || matrix.platform == 'macos'
         run: |
           python3 -m pip install --user ziglang==0.13.0
           mkdir -p "$HOME/.local/bin"
@@ -126,82 +130,8 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # The Mac programs: each architecture in a job of its own (a cold release build of one takes
-  # about an hour on GitHub's Macs), then one universal archive.
-  macos-arch:
-    needs: plan
-    name: build macos ${{ matrix.arch }}
-    strategy:
-      matrix:
-        arch: [aarch64, x86_64]
-    runs-on: macos-15
-    timeout-minutes: 300
-    steps:
-      - uses: actions/checkout@v4
-      - id: rust
-        run: echo "version=$(cat tools/ci/rust-version)" >> "$GITHUB_OUTPUT"
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: ${{ steps.rust.outputs.version }}
-          targets: ${{ matrix.arch }}-apple-darwin
-      - name: warpzone-core and the exporter classes
-        run: packaging/warpzone/ci/fetch-inputs.sh
-      - name: Build
-        env:
-          HORIZON_WARPZONE_VERSION: ${{ needs.plan.outputs.version }}
-        run: packaging/warpzone/ci/build.sh macos-arch ${{ matrix.arch }}
-      - uses: actions/upload-artifact@v4
-        with:
-          name: macos-${{ matrix.arch }}
-          path: |
-            target/${{ matrix.arch }}-apple-darwin/release/horizon-client
-            target/${{ matrix.arch }}-apple-darwin/release/horizon-ctl
-            target/${{ matrix.arch }}-apple-darwin/release/horizon-prepare
-            target/${{ matrix.arch }}-apple-darwin/release/horizon-server
-          if-no-files-found: error
-          retention-days: 3
-
-  macos:
-    needs: [plan, macos-arch]
-    name: build macos
-    runs-on: macos-15
-    timeout-minutes: 90
-    env:
-      VERSION: ${{ needs.plan.outputs.version }}
-    steps:
-      - uses: actions/checkout@v4
-      - id: rust
-        run: echo "version=$(cat tools/ci/rust-version)" >> "$GITHUB_OUTPUT"
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: ${{ steps.rust.outputs.version }}
-          components: rust-src
-          targets: wasm32-unknown-unknown
-      - uses: actions/download-artifact@v4
-        with:
-          name: macos-aarch64
-          path: target/aarch64-apple-darwin/release
-      - uses: actions/download-artifact@v4
-        with:
-          name: macos-x86_64
-          path: target/x86_64-apple-darwin/release
-      - name: warpzone-core and the exporter classes
-        run: packaging/warpzone/ci/fetch-inputs.sh
-      - name: Universal, signed ad hoc, packaged
-        env:
-          MACOS_PREBUILT: '1'
-        run: |
-          chmod +x target/*-apple-darwin/release/horizon-*
-          packaging/warpzone/ci/build.sh macos "$VERSION"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: horizon-macos-universal.tar.gz
-          path: dist/horizon-${{ needs.plan.outputs.version }}-macos-universal.tar.gz
-          if-no-files-found: error
-          retention-days: 7
-
   publish:
-    needs: [plan, build, macos]
+    needs: [plan, build]
     if: needs.plan.outputs.publish == 'true'
     runs-on: ubuntu-24.04
     permissions:
