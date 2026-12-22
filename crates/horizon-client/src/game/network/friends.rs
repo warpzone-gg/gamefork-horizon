@@ -12,6 +12,7 @@ use super::{Game, lan::LanSettings};
 use horizon_client::{Result, hud::HudBatch, lang, text::Text};
 use horizon_friends::{Host, HostConfig, HostEvent, PathMode, host::DEFAULT_PORT, reach, stun};
 use horizon_protocol::{GAME_VERSION, PROTOCOL_VERSION};
+use horizon_warpzone::rooms::Visibility;
 use std::time::{Duration, Instant};
 
 #[path = "friends/screen.rs"]
@@ -21,7 +22,10 @@ use screen::{self as friends_screen, Action, FriendsView};
 pub use screen::{TITLE, title};
 
 pub(super) struct Sharing {
-    host: Host,
+    /// horizon-friends' invite code: only when Warpzone is off (`HORIZON_WARPZONE=0`).
+    host: Option<Host>,
+    /// Warpzone fork: the world's Warpzone room (its 6-letter code), on by default.
+    warpzone: Option<horizon_warpzone::tunnel::Host>,
     /// Sharing opened the world to LAN, so stopping closes it again.
     opened_lan: bool,
     code: Option<String>,
@@ -31,12 +35,84 @@ pub(super) struct Sharing {
     copied: Option<Instant>,
     /// Sessions carried directly and through the relay so far.
     paths: (u32, u32),
+    /// Warpzone fork: the room's visibility, and when its invite link was copied.
+    visibility: Visibility,
+    invite_copied: Option<Instant>,
+    /// Warpzone fork: the room is up (a listed room has no join code).
+    room_open: bool,
+}
+
+/// Warpzone fork: P1's Warpzone friends who are online ("Ann (Minecraft), Bob"), or none.
+pub(super) fn friends_online_text() -> Option<String> {
+    let online: Vec<String> = horizon_warpzone::presence::friends()
+        .into_iter()
+        .filter(|f| f.online)
+        .map(|f| match f.game {
+            Some(g) => format!("{} ({})", f.name, horizon_warpzone::presence::game_name(&g)),
+            None => f.name,
+        })
+        .collect();
+    (!online.is_empty()).then(|| {
+        lang::get_or(
+            "horizon.warpzone.friends_online",
+            "Warpzone friends online: %s",
+        )
+        .replacen("%s", &online.join(", "), 1)
+    })
+}
+
+/// Warpzone fork: the visibility the next room gets (horizon.txt's, read once).
+static VISIBILITY: std::sync::Mutex<Option<Visibility>> = std::sync::Mutex::new(None);
+
+fn chosen_visibility() -> Visibility {
+    *VISIBILITY
+        .lock()
+        .unwrap()
+        .get_or_insert_with(horizon_client::net::warpzone_visibility)
+}
+
+fn choose_visibility(v: Visibility) {
+    *VISIBILITY.lock().unwrap() = Some(v);
+    horizon_client::net::save_warpzone_visibility(v);
+}
+
+/// Warpzone fork: where a listed room (no join code) is found.
+fn listed_text(v: Visibility) -> String {
+    if v == Visibility::Friends {
+        lang::get_or(
+            "horizon.warpzone.listed_friends",
+            "Your world is listed in your Warpzone friends' Multiplayer screen: they join with a click. Send anyone else the invite link.",
+        )
+    } else {
+        lang::get_or(
+            "horizon.warpzone.listed_public",
+            "Your world is listed in everyone's Multiplayer screen on Warpzone: they join with a click, or with the invite link.",
+        )
+    }
+}
+
+/// Warpzone fork: the visibility button's label.
+fn visibility_label(v: Visibility) -> String {
+    let (key, english) = match v {
+        Visibility::Unlisted => (
+            "horizon.warpzone.visibility.unlisted",
+            "Unlisted (code or link)",
+        ),
+        Visibility::Friends => ("horizon.warpzone.visibility.friends", "Friends"),
+        Visibility::Public => ("horizon.warpzone.visibility.public", "Public"),
+    };
+    lang::get_or("horizon.warpzone.visibility", "Room: %s").replacen(
+        "%s",
+        &lang::get_or(key, english),
+        1,
+    )
 }
 
 pub const HELP: &[&str] = &[
     "friends host                   share the open world behind an invite code",
     "friends stop                   stop sharing",
     "friends status                 the code, how friends reach this host, the guests",
+    "friends visibility [V]         the next Warpzone room: unlisted, friends or public",
 ];
 
 /// `HORIZON_STUN_SERVERS`, else `friendsStun` in horizon.txt, else the defaults.
@@ -56,6 +132,14 @@ fn env_flag(name: &str, default: bool) -> bool {
 }
 
 impl Game<'_> {
+    /// The world's name for a Warpzone room's listing.
+    fn world_name_for_sharing(&self) -> String {
+        self.options
+            .world
+            .clone()
+            .unwrap_or_else(|| lang::get_or("horizon.warpzone.a_world", "a world"))
+    }
+
     /// Start sharing the open world.
     pub(super) fn friends_start(&mut self) -> Result<()> {
         if self.friends.is_some() {
@@ -76,6 +160,30 @@ impl Game<'_> {
             })?;
         }
         let port = self.lan_port().ok_or("the world isn't open to LAN")?;
+        if horizon_warpzone::enabled() {
+            let world = self.world_name_for_sharing();
+            let player = self.options.player_name();
+            let visibility = chosen_visibility();
+            match horizon_warpzone::tunnel::Host::start(port, &world, Some(&player), visibility) {
+                Ok(wz) => {
+                    self.friends = Some(Sharing {
+                        host: None,
+                        warpzone: Some(wz),
+                        opened_lan,
+                        code: None,
+                        wrong: 0,
+                        notice: None,
+                        copied: None,
+                        paths: (0, 0),
+                        visibility,
+                        invite_copied: None,
+                        room_open: false,
+                    });
+                    return Ok(());
+                }
+                Err(e) => log::warn!("Warpzone: can't host ({e}); sharing an invite code instead"),
+            }
+        }
         let host = match Host::start(HostConfig {
             lan: std::net::SocketAddr::from(([127, 0, 0, 1], port)),
             protocol: PROTOCOL_VERSION,
@@ -103,13 +211,17 @@ impl Game<'_> {
             }
         };
         self.friends = Some(Sharing {
-            host,
+            host: Some(host),
+            warpzone: None,
             opened_lan,
             code: None,
             wrong: 0,
             notice: None,
             copied: None,
             paths: (0, 0),
+            visibility: Visibility::Unlisted,
+            invite_copied: None,
+            room_open: false,
         });
         Ok(())
     }
@@ -120,7 +232,12 @@ impl Game<'_> {
         let Some(mut sharing) = self.friends.take() else {
             return;
         };
-        sharing.host.stop();
+        if let Some(h) = sharing.host.as_mut() {
+            h.stop();
+        }
+        if let Some(w) = sharing.warpzone.as_mut() {
+            w.stop();
+        }
         if sharing.opened_lan {
             self.lan_close(true);
         } else {
@@ -134,18 +251,42 @@ impl Game<'_> {
     /// The LAN server is closing: the code goes with it.
     pub(super) fn friends_lan_closed(&mut self) {
         if let Some(mut sharing) = self.friends.take() {
-            sharing.host.stop();
+            if let Some(h) = sharing.host.as_mut() {
+                h.stop();
+            }
+            if let Some(w) = sharing.warpzone.as_mut() {
+                w.stop();
+            }
         }
     }
 
     /// New codes and sessions, once a tick and while the pause menu is drawn.
     pub(super) fn tick_friends(&mut self) {
+        let me = self.options.player_name();
         let Some(sharing) = self.friends.as_mut() else {
             return;
         };
         let mut announce = false;
+        if let Some(wz) = &sharing.warpzone {
+            let state = wz.state();
+            // Warpzone fork: an unlisted room has a join code; a listed one only its link.
+            if !sharing.room_open && state.room.is_some() {
+                sharing.room_open = true;
+                sharing.code = state.code.clone();
+                announce = true;
+                // Warpzone fork: an achievement for opening one's world to friends.
+                horizon_warpzone::achievements::unlock(
+                    &me,
+                    horizon_warpzone::achievements::ROOM_HOST,
+                );
+            }
+            if let Some(e) = state.error {
+                sharing.notice = Some(e);
+            }
+        }
         let mut stopped = None;
-        for event in sharing.host.poll() {
+        let events = sharing.host.as_ref().map(|h| h.poll()).unwrap_or_default();
+        for event in events {
             match event {
                 HostEvent::Code(code) => {
                     if sharing.code.is_some() && sharing.wrong >= horizon_friends::host::MAX_WRONG {
@@ -181,7 +322,23 @@ impl Game<'_> {
         if let Some(text) = stopped {
             self.system_message(Text::literal(text));
         }
-        if announce {
+        let warpzone = self.friends.as_ref().is_some_and(|s| s.warpzone.is_some());
+        if announce && warpzone {
+            let (code, visibility) = self
+                .friends
+                .as_ref()
+                .map(|s| (s.code.clone(), s.visibility))
+                .unwrap_or_default();
+            let text = match code {
+                Some(code) => lang::get_or(
+                    "horizon.warpzone.code_ready",
+                    "Your world is open on Warpzone. Friends join with the code %s (Multiplayer, Direct Connection) or from the Warpzone launcher.",
+                )
+                .replacen("%s", &code, 1),
+                None => listed_text(visibility),
+            };
+            self.system_message(Text::literal(text));
+        } else if announce {
             self.system_message(Text::literal(lang::get_or(
                 "horizon.friends.code_ready",
                 "Your invite code is ready: Game Menu, Play with Friends. Copy it and send it to your friends.",
@@ -197,6 +354,23 @@ impl Game<'_> {
         self.clipboard.set(&code);
         if let Some(s) = self.friends.as_mut() {
             s.copied = Some(Instant::now());
+        }
+    }
+
+    /// Warpzone fork: copy the room's invite link.
+    pub(super) fn friends_copy_invite(&mut self) {
+        let Some(invite) = self
+            .friends
+            .as_ref()
+            .and_then(|s| s.warpzone.as_ref())
+            .and_then(|w| w.state().invite)
+        else {
+            return;
+        };
+        use horizon_client::clipboard::Clipboard;
+        self.clipboard.set(&invite);
+        if let Some(s) = self.friends.as_mut() {
+            s.invite_copied = Some(Instant::now());
         }
     }
 
@@ -238,6 +412,8 @@ impl Game<'_> {
                 }
             }
             Action::Copy => self.friends_copy(),
+            Action::CopyInvite => self.friends_copy_invite(),
+            Action::Visibility => choose_visibility(chosen_visibility().next()),
             Action::Stop => self.friends_stop(),
             // The system browser, as the folder buttons open their folders.
             Action::Help => {
@@ -256,6 +432,11 @@ impl Game<'_> {
 
     /// What Play with Friends shows.
     pub(super) fn friends_view(&self) -> FriendsView {
+        let mut view = self.friends_view_inner();
+        view.friends_online = friends_online_text();
+        view
+    }
+    fn friends_view_inner(&self) -> FriendsView {
         let guests = match &self.lan {
             Some(h) => h.hub.guests.iter().map(|g| g.name.clone()).collect(),
             // On the server thread: the other players the server lists.
@@ -270,10 +451,48 @@ impl Game<'_> {
         let Some(s) = &self.friends else {
             return FriendsView {
                 shown: self.remote.is_none() || self.integrated.is_some(),
+                visibility: horizon_warpzone::enabled()
+                    .then(|| visibility_label(chosen_visibility())),
                 ..FriendsView::default()
             };
         };
-        let state = s.host.state();
+        if let Some(wz) = &s.warpzone {
+            let st = wz.state();
+            let status = match (&s.code, &st.error) {
+                (_, Some(e)) => e.clone(),
+                (None, None) if !s.room_open => {
+                    lang::get_or("horizon.warpzone.opening", "Opening a Warpzone room…")
+                }
+                (None, None) => listed_text(s.visibility),
+                (Some(_), None) => lang::get_or(
+                    "horizon.warpzone.sharing",
+                    "Friends join with this code: Multiplayer, Direct Connection, or Join in the Warpzone launcher. Warpzone connects you directly, or through its relay.",
+                ),
+            };
+            return FriendsView {
+                shown: true,
+                sharing: true,
+                code: s.code.clone(),
+                status,
+                reachable: st.error.is_none(),
+                help: None,
+                guests,
+                notice: s.notice.clone(),
+                copied: s
+                    .copied
+                    .is_some_and(|t| t.elapsed() < Duration::from_secs(2)),
+                visibility: Some(visibility_label(s.visibility)),
+                invite: st.invite.is_some(),
+                invite_copied: s
+                    .invite_copied
+                    .is_some_and(|t| t.elapsed() < Duration::from_secs(2)),
+                friends_online: None,
+            };
+        }
+        let Some(host) = &s.host else {
+            return FriendsView::default();
+        };
+        let state = host.state();
         let mut status = if s.code.is_none() {
             lang::get_or(
                 "horizon.friends.finding_route",
@@ -305,6 +524,7 @@ impl Game<'_> {
             copied: s
                 .copied
                 .is_some_and(|t| t.elapsed() < Duration::from_secs(2)),
+            ..FriendsView::default()
         }
     }
 
@@ -323,10 +543,29 @@ impl Game<'_> {
                 self.friends_stop();
                 Ok(Some(json!({ "ok": true })))
             }
+            // Warpzone fork: the next room's visibility.
+            Some("visibility") => {
+                if let Some(v) = words.get(2) {
+                    choose_visibility(
+                        Visibility::from_key(v)
+                            .ok_or("friends visibility unlisted|friends|public")?,
+                    );
+                }
+                Ok(Some(json!({ "visibility": chosen_visibility().key() })))
+            }
             Some("status") => {
                 self.tick_friends();
                 let view = self.friends_view();
-                let state = self.friends.as_ref().map(|s| s.host.state());
+                let state = self
+                    .friends
+                    .as_ref()
+                    .and_then(|s| s.host.as_ref())
+                    .map(|h| h.state());
+                let warpzone = self
+                    .friends
+                    .as_ref()
+                    .and_then(|s| s.warpzone.as_ref())
+                    .map(|w| w.state());
                 Ok(Some(json!({
                     "sharing": view.sharing,
                     "code": view.code,
@@ -335,14 +574,19 @@ impl Game<'_> {
                     "reachable": view.reachable,
                     "verdict": state.as_ref().and_then(|s| s.verdict.as_ref().map(|v| format!("{v:?}"))),
                     "direct_port": state.as_ref().map(|s| s.port),
-                    "sessions": self.friends.as_ref().map_or(0, |s| s.host.sessions()),
+                    "sessions": self.friends.as_ref().and_then(|s| s.host.as_ref()).map_or(0, |h| h.sessions()),
+                    "warpzone_room": warpzone.as_ref().and_then(|w| w.room.clone()),
+                    "warpzone_invite": warpzone.as_ref().and_then(|w| w.invite.clone()),
+                    "warpzone_visibility": self.friends.as_ref().filter(|s| s.warpzone.is_some()).map(|s| s.visibility.key()),
+                    "warpzone_guests": warpzone.as_ref().map(|w| w.guests.clone()),
+                    "warpzone_streams": warpzone.as_ref().map(|w| w.streams),
                     "direct": self.friends.as_ref().map_or(0, |s| s.paths.0),
                     "relayed": self.friends.as_ref().map_or(0, |s| s.paths.1),
                     "guests": view.guests,
                     "lan_port": self.lan_port(),
                 })))
             }
-            _ => Err("friends host|stop|status".into()),
+            _ => Err("friends host|stop|status|visibility [unlisted|friends|public]".into()),
         }
     }
 }

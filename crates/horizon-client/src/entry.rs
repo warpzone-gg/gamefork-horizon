@@ -27,7 +27,9 @@ pub fn prepare() -> Startup {
     game::exit_if_supervisor_is_gone();
     let result: crate::Result<_> = (|| {
         let mut command = std::process::Command::new(std::env::current_exe()?);
-        command.args(std::env::args_os().skip(1));
+        // Warpzone fork: Android passes them in HORIZON_ARGS; the launcher's Warpzone arguments
+        // wait for Options::read (`Options::warpzone_args`).
+        command.args(game::Options::warpzone_args());
         let launch = LaunchArguments::for_command(&command)?;
         let options = game::Options::validate(launch.clone())?;
         Ok((launch, options))

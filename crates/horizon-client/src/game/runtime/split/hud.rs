@@ -81,6 +81,9 @@ pub(in crate::game) struct Hud {
     pub(super) place: Option<(String, Instant)>,
     pub(super) prompt: Option<Prompt>,
     pub(in crate::game) notice: NoticeSlot,
+    /// Warpzone fork: the other local players (seat 2.., profile name while picked), for the
+    /// warp menu's tiles.
+    pub(in crate::game) seats: Vec<(usize, Option<String>)>,
 }
 
 impl Hud {

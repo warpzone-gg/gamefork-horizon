@@ -101,6 +101,22 @@ fn classified_key(key: &str) -> Option<bool> {
         .or_else(|| RETRY.iter().any(|k| key.starts_with(k)).then_some(true))
 }
 
+/// Warpzone fork: a Warpzone room's guest whose connection dropped joins it again by itself
+/// (drop-in, drop-out), with the auto-reconnect extra on or off; these reasons end it (the
+/// tunnel's own words, `horizon_warpzone::tunnel`, and the server's refusals).
+pub fn warpzone_final(reason: &str) -> bool {
+    const FINAL: [&str; 6] = [
+        "room is closed",
+        "did not let you in",
+        "could not register",
+        "not found",
+        "no such room",
+        "is full",
+    ];
+    let r = reason.to_lowercase();
+    FINAL.iter().any(|w| r.contains(w))
+}
+
 /// Attempts at one address.
 #[derive(Debug, Default)]
 pub struct Tracker {
@@ -481,5 +497,14 @@ mod tests {
         assert!(!r.due(now));
         assert!(r.due(now + Duration::from_secs(5)));
         assert_eq!(r.seconds_left(now + Duration::from_secs(9)), 0);
+    }
+
+    /// Warpzone fork: a dropped tunnel is retried; a closed room or a refusal is not.
+    #[test]
+    fn a_warpzone_room_is_retried_until_it_is_over() {
+        assert!(!warpzone_final("Connection lost"));
+        assert!(!warpzone_final("The host could not be reached."));
+        assert!(warpzone_final("The Warpzone room is closed."));
+        assert!(warpzone_final("The host did not let you in."));
     }
 }

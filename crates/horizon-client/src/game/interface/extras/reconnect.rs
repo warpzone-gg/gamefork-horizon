@@ -33,12 +33,29 @@ impl Game<'_> {
         key: Option<&str>,
         from_server: bool,
     ) -> Option<Retry> {
-        if !self.settings.extras.auto_reconnect {
+        // Warpzone fork: a dropped Warpzone room connection is always retried (drop-in,
+        // drop-out: the player's character waits in the host's world), unless it is over.
+        let warpzone = self
+            .server_address()
+            .is_some_and(|a| a.starts_with(horizon_client::net::WARPZONE));
+        if (!self.settings.extras.auto_reconnect && !warpzone)
+            || (warpzone && horizon_client::reconnect::warpzone_final(reason))
+        {
             self.extras.reconnect.reset();
             return None;
         }
         let now = std::time::Instant::now();
         self.extras.reconnect.ended(reason, key, from_server, now)
+    }
+    /// Warpzone fork: the Disconnected screen counts down to another attempt (splitscreen
+    /// players wait for it instead of leaving).
+    pub(in crate::game) fn reconnect_pending(&self) -> bool {
+        self.title.as_ref().is_some_and(|t| {
+            matches!(
+                &t.mode,
+                Mode::Multiplayer(multiplayer::Screen::Disconnected { retry: Some(_), .. })
+            )
+        })
     }
     /// Show the attempt's countdown on the Disconnected screen.
     pub(in crate::game) fn offer_reconnect(&mut self, retry: Option<Retry>) {

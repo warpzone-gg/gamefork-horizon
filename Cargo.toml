@@ -1,5 +1,5 @@
 [workspace]
-exclude = ["crates/horizon-telemetry-server", "launcher", "crates/horizon-mod-registry", "third_party/wgpu-hal", "third_party/naga", "third_party/libmimalloc-sys", "tools/fixtures/paper-trace-mod"]
+exclude = ["ext", "crates/horizon-telemetry-server", "launcher", "crates/horizon-mod-registry", "third_party/wgpu-hal", "third_party/naga", "third_party/libmimalloc-sys", "third_party/winit", "tools/fixtures/paper-trace-mod"]
 members = [
     "crates/horizon-guest-stack",
     "crates/horizon-mod-vocab",
@@ -61,6 +61,10 @@ members = [
     "crates/horizon-perf-share",
     "crates/horizon-friends",
     "crates/horizon-relay",
+    # Warpzone fork: accounts, rooms and the tunnel through warpzone-core (ext/warpzone).
+    "crates/horizon-warpzone",
+    # Warpzone fork: the Android app (NativeActivity entry, cdylib); empty on the desktop.
+    "crates/horizon-android",
     "crates/horizon-mod-package",
     "crates/horizon-mod-wasm",
     "crates/horizon-mod-api-gen",
@@ -123,6 +127,17 @@ naga = { path = "third_party/naga" }
 # game died before main on CPUs without it (Core 2, #7264; THIRD_PARTY_NOTICES.md). Drop this and
 # the folder once a libmimalloc-sys release has microsoft/mimalloc#1291's fix.
 libmimalloc-sys = { path = "third_party/libmimalloc-sys" }
+# Warpzone fork: winit 0.30.13 with two Android patches (packaging/warpzone/android/winit/): a
+# controller's buttons and sticks arrive as DeviceEvents instead of being dropped or turned into
+# touches, and Android's Back arrives as Escape. Desktop code paths are unchanged.
+winit = { path = "third_party/winit" }
+# Warpzone fork: android-activity 0.6.1 whose Java lifecycle callbacks (pause, stop, window gone)
+# wait at most 1.5 s for the app thread instead of forever: a screen lock while the game built a
+# renderer froze the UI thread past Android's 5 s input timeout and the app was killed (ANR)
+# (packaging/warpzone/android/android-activity-0.6.1-bounded-lifecycle-waits.patch), and whose
+# android_main thread has a 64 MiB stack: Adreno's shader compiler overflowed 2 MiB
+# (android-activity-0.6.1-main-thread-stack.patch).
+android-activity = { path = "third_party/android-activity" }
 
 # Line tables keep file:line in backtraces; full debug info made every
 # example and test binary hundreds of megabytes and slow to link.

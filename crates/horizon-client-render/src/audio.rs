@@ -1953,6 +1953,9 @@ fn audio_stream_config(config: &cpal::SupportedStreamConfig, steps: u32) -> cpal
     sc
 }
 
+/// Warpzone fork (Android): the app is in the background: the output plays silence and the
+/// mixer stands still (its sounds go on where they were once it is back).
+pub static SILENCED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 #[cfg(feature = "audio")]
 fn build_stream<T: cpal::SizedSample + cpal::FromSample<f32>>(
     device: &cpal::Device,
@@ -1968,7 +1971,9 @@ fn build_stream<T: cpal::SizedSample + cpal::FromSample<f32>>(
         stream_config,
         move |data: &mut [T], _| {
             scratch.resize(data.len(), 0.0f32);
-            if let Ok(mut m) = mixer.lock() {
+            if SILENCED.load(std::sync::atomic::Ordering::Relaxed) {
+                scratch.fill(0.0);
+            } else if let Ok(mut m) = mixer.lock() {
                 mix(&mut m, &mut scratch, channels, rate);
             } else {
                 scratch.fill(0.0);

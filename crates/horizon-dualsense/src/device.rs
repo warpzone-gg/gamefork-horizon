@@ -5,6 +5,9 @@ use crate::retry::{RETRY_INTERVAL, RetryBudget};
 #[cfg(not(target_os = "ios"))]
 use crate::{DEFAULT_LIGHTBAR, Output, PLAYER_1, Vibration, is_dualsense};
 use crate::{TRIGGER_OFF, TriggerEffect};
+// Warpzone fork: on macOS the same API over IOKit, without hidapi's C (`mac_hid`).
+#[cfg(target_os = "macos")]
+use crate::mac_hid as hidapi;
 #[cfg(not(target_os = "ios"))]
 use hidapi::{BusType, HidApi, HidDevice, HidResult};
 use std::sync::Arc;
@@ -562,7 +565,7 @@ impl Writer {
     }
 }
 
-#[cfg(all(test, not(target_os = "ios")))]
+#[cfg(all(test, not(any(target_os = "ios", target_os = "macos"))))]
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicUsize;

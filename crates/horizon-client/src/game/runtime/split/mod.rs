@@ -55,6 +55,8 @@ mod hud;
 pub(super) mod launcher;
 mod pads;
 mod players;
+// Warpzone fork: P1's profile page says the same (warpzone_player.rs).
+pub(super) use players::failure_text;
 mod setup;
 mod windows;
 
@@ -103,6 +105,8 @@ struct Guest<'a> {
     /// picks again.
     entered: bool,
     bumpers: [bool; 2],
+    /// Warpzone fork: what its profile page asked the Warpzone server (players.rs).
+    warpzone_job: Option<players::WarpzoneJob>,
 }
 
 pub(super) struct Split<'a> {
@@ -172,6 +176,23 @@ pub(super) struct Split<'a> {
     offers: Vec<(PadId, Instant)>,
     /// Players whose controller disconnected, longest waiting first.
     lost: Vec<pads::Lost<PadId>>,
+    /// Warpzone fork: the launcher's seats 2+ (`--warpzone-players`), their player names, to
+    /// join once P1 is in a world; each then waits for a controller (`launcher_seats`).
+    seats_to_join: Vec<(String, Option<([u8; 16], usize)>)>,
+    /// Warpzone fork: the launcher's seats waiting for their controllers, in seat order, with
+    /// the one the launcher recorded for each (`WARPZONE_PARTY`): it is theirs as soon as it is
+    /// connected; else the first controller pressed is P1's (while P1 has none), then A on each
+    /// next one gives it to the next seat.
+    waiting_seats: Vec<(usize, Option<([u8; 16], usize)>)>,
+    /// Warpzone fork: P1's controller in the launcher's party, until P1 has it; and whether
+    /// the launcher seated P1 at the keyboard (no controller press is then P1's).
+    p1_device: Option<([u8; 16], usize)>,
+    p1_keyboard: bool,
+    /// Warpzone fork (drop-in, drop-out): the players who were in the world when P1's
+    /// connection to a Warpzone room dropped, with their controllers: they join again, each
+    /// on its own controller, once P1's reconnect is back in the world.
+    /// The room's address, then each player.
+    back_after_drop: (String, Vec<(String, Option<PadId>)>),
 }
 
 impl<'a> Split<'a> {
@@ -223,7 +244,39 @@ impl<'a> Split<'a> {
             fresh: Vec::new(),
             offers: Vec::new(),
             lost: Vec::new(),
+            seats_to_join: Vec::new(),
+            waiting_seats: Vec::new(),
+            p1_device: None,
+            p1_keyboard: false,
+            back_after_drop: Default::default(),
         }
+        .with_launcher_seats()
+    }
+
+    /// Warpzone fork: the launcher's seats after the first (`--warpzone-players`), which this
+    /// game joins as splitscreen players by itself, each as its own Warpzone account.
+    fn with_launcher_seats(mut self) -> Self {
+        if horizon_warpzone::enabled() && self.test_players == 0 {
+            let options = &self.host.options;
+            let p1 = options.player_name();
+            let seat_of = |id: &str| options.warpzone_party.iter().find(|s| s.account == id);
+            if let Some(first) = options.warp_ids.first().and_then(|id| seat_of(id)) {
+                self.p1_device = first.pad;
+                self.p1_keyboard = first.pad.is_none();
+            }
+            self.seats_to_join = options
+                .warp_ids
+                .iter()
+                .skip(1)
+                .filter_map(|id| {
+                    let name = horizon_warpzone::accounts::player_of(id)?;
+                    Some((name, seat_of(id).and_then(|s| s.pad)))
+                })
+                .filter(|(n, _)| !n.eq_ignore_ascii_case(&p1))
+                .take(MAX_PLAYERS - 1)
+                .collect();
+        }
+        self
     }
 
     fn players(&self) -> usize {
@@ -315,12 +368,21 @@ impl<'a> Split<'a> {
     /// Player `i`'s name (0 = P1).
     fn name(&self, i: usize) -> String {
         match i {
-            0 => "P1".into(),
+            0 => self.p1_name(),
             _ => self.guests[i - 1]
                 .name
                 .clone()
                 .unwrap_or_else(|| "New player".into()),
         }
+    }
+
+    /// Warpzone fork: P1's player name (their Warpzone account), "P1" only without one.
+    fn p1_name(&self) -> String {
+        self.host
+            .options
+            .player_name
+            .clone()
+            .unwrap_or_else(|| "P1".into())
     }
 
     /// Where `HORIZON_SPLIT_WINDOWS` puts the player in `seat`: a window by number, or a new
@@ -533,6 +595,54 @@ impl<'a> Split<'a> {
                 }
             }
         }
+        // Warpzone fork: the launcher's other seats join as their accounts, each waiting for
+        // a controller (pressed in seat order, P1's first: `route_pads`).
+        if self.in_world() && !self.seats_to_join.is_empty() {
+            let (name, device) = self.seats_to_join.remove(0);
+            match self.join(None, Some(name.clone())) {
+                Ok(()) => {
+                    if let Some(g) = self.guests.last_mut() {
+                        g.game.split_hud.prompt = Some(hud::lost_prompt(&name));
+                        self.waiting_seats.push((g.seat, device));
+                    }
+                    log::info!("Warpzone: launcher seat {name} joined");
+                    changed = true;
+                }
+                Err(e) => log::warn!("Warpzone: launcher seat {name} couldn't join: {e}"),
+            }
+        }
+        // Warpzone fork: the players a dropped connection took out come back with P1, each on
+        // the controller it had (or waiting for one, like a launcher seat).
+        // Only into the room P1 got back to: another world forgets them.
+        if self.in_world() && self.p1_server().as_deref() != Some(&self.back_after_drop.0) {
+            self.back_after_drop = Default::default();
+        }
+        if self.in_world() && !self.back_after_drop.1.is_empty() {
+            let (name, pad) = self.back_after_drop.1.remove(0);
+            let pad = pad.filter(|&id| {
+                self.pads.connected(id)
+                    && self.p1_pad.owner != Some(id)
+                    && self.guests.iter().all(|g| g.pad != Some(id))
+            });
+            match self.join(None, Some(name.clone())) {
+                Ok(()) => {
+                    if let Some(seat) = self.guests.last().map(|g| g.seat) {
+                        match pad {
+                            Some(id) => self.give_pad(seat, id),
+                            None => {
+                                if let Some(g) = self.guests.last_mut() {
+                                    g.game.split_hud.prompt = Some(hud::lost_prompt(&name));
+                                }
+                                self.waiting_seats.push((seat, None));
+                            }
+                        }
+                    }
+                    log::info!("Warpzone: {name} is back after the reconnect");
+                    changed = true;
+                }
+                Err(e) => log::warn!("Warpzone: {name} couldn't come back: {e}"),
+            }
+        }
         if self.in_world() && self.test_players > 0 {
             // HORIZON_SPLIT_PICK: they pick a profile like a controller's player, else P2...
             let name = std::env::var_os("HORIZON_SPLIT_PICK")
@@ -623,6 +733,11 @@ pub(crate) fn register() {
 }
 
 impl ApplicationHandler for Split<'_> {
+    // Warpzone fork (Android): the host's window surface goes with the app to the background.
+    #[cfg(target_os = "android")]
+    fn suspended(&mut self, event_loop: &ActiveEventLoop) {
+        self.host.suspended(event_loop);
+    }
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         self.host.resumed(event_loop);
         if !self.surfaces.is_empty() {
@@ -770,6 +885,12 @@ impl ApplicationHandler for Split<'_> {
             self.refresh_monitors();
         }
         self.host.split_hud.menu = self.guests.iter().any(|g| g.name.is_some());
+        // Warpzone fork: the warp menu's seat tiles.
+        self.host.split_hud.seats = self
+            .guests
+            .iter()
+            .map(|g| (g.seat, g.name.clone()))
+            .collect();
         // Off, or the last other player gone: P1 draws on its window again.
         if !self.surfaces.is_empty()
             && (!on || self.guests.is_empty())
@@ -819,7 +940,7 @@ impl ApplicationHandler for Split<'_> {
         // Each player's badge: who it is, always with Names on (P1's Setup), else a moment when
         // something changes for it.
         let names = self.host.settings.extras.splitscreen_names;
-        self.host.split_hud.badge = Some("P1".into());
+        self.host.split_hud.badge = Some(self.p1_name());
         self.host.split_hud.names = names;
         for g in &mut self.guests {
             g.game.split_hud.badge = Some(g.name.clone().unwrap_or_else(|| "New player".into()));

@@ -74,6 +74,8 @@ impl Screen {
             // (StructureBlockEditScreen and its siblings), inherit Screen's
             // true.
             Self::Paused
+            // Warpzone fork: warp mode's menu stands in for the pause menu.
+            | Self::Warp
             | Self::Options
             | Self::Stats
             | Self::Advancements
@@ -106,6 +108,7 @@ impl Screen {
             | Self::Advancements
             | Self::WorldOptions
             | Self::Friends
+            | Self::Warp
             | Self::Social
             | Self::ServerLinks
             | Self::ConfirmLink

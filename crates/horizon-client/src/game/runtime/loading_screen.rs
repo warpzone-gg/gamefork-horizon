@@ -22,6 +22,38 @@ pub(super) fn leave_fullscreen_after(
     }
 }
 
+/// Warpzone fork: the game's arguments. An Android activity's argv is the platform's (the
+/// zygote's), so there `crates/horizon-android` passes them in `HORIZON_ARGS`, separated by
+/// U+001F (the Warpzone launcher's `warpzone.args` intent extra).
+pub(crate) fn process_args() -> Vec<String> {
+    #[cfg(target_os = "android")]
+    {
+        return std::env::var("HORIZON_ARGS")
+            .unwrap_or_default()
+            .split('\u{1f}')
+            .filter(|a| !a.is_empty())
+            .map(str::to_owned)
+            .collect();
+    }
+    #[cfg(not(target_os = "android"))]
+    std::env::args().skip(1).collect()
+}
+
+/// Warpzone fork (Android): the event loop. Android builds it from the activity the system
+/// started this process with (`crates/horizon-android` hands it over first); everywhere else
+/// winit creates its own.
+pub(crate) fn event_loop() -> Result<EventLoop<()>> {
+    #[cfg(target_os = "android")]
+    {
+        use winit::platform::android::EventLoopBuilderExtAndroid;
+        let app = horizon_client::android::app()
+            .ok_or("the Android activity was not handed over (crates/horizon-android)")?;
+        return Ok(EventLoop::builder().with_android_app(app).build()?);
+    }
+    #[cfg(not(target_os = "android"))]
+    Ok(EventLoop::new()?)
+}
+
 pub(super) fn run_event_loop(mut game: Game<'_>) -> Result<()> {
     if game.options.headless {
         // No display to open winit's loop on: the game's own loop.
@@ -36,7 +68,8 @@ pub(super) fn run_event_loop(mut game: Game<'_>) -> Result<()> {
         return result;
     }
     let mut app = app_hook::app_for(game);
-    let result = EventLoop::new()?.run_app(&mut app);
+    // Warpzone fork (Android): the activity's event loop (`event_loop`).
+    let result = event_loop()?.run_app(&mut app);
     game = app.into_game();
     narrator::stop();
     leave_fullscreen_after(&result, &mut game.settings);
@@ -73,11 +106,17 @@ pub(super) struct Loading {
     pub(super) delivered: bool,
     pub(super) handle: Option<JoinHandle<()>>,
     pub(super) shown: bool,
+    /// Warpzone fork (Android): when the first frame was attempted with a renderer (the
+    /// overlay goes after a presented frame, or after a short wait: see `draw`).
+    pub(super) first_attempt: Option<Instant>,
     /// When the menu bundle arrived (`set_ui`), and whether a title frame with
     /// it was presented since: the world renderer waits for that frame
     /// (`ready_for_handoff`).
     pub(super) ui_at: Option<Instant>,
     pub(super) title_drawn: bool,
+    /// Warpzone fork (Android): the app is in the background without a window surface;
+    /// renderers wait for it to come back (always false elsewhere).
+    pub(super) background: bool,
     pub(super) menu: startup_menu::StartupMenu,
     pub(super) error: Option<Box<dyn std::error::Error>>,
 }
@@ -89,11 +128,36 @@ impl Loading {
     /// the title is on the screen holds the title back by that build. Wait for
     /// one title frame first, unless a world is waiting to open.
     pub(super) fn ready_for_handoff(&self) -> bool {
+        // Warpzone fork (Android): the world renderer needs the window's surface.
+        if self.background {
+            return false;
+        }
         self.title_drawn
             || self.menu.pending.is_some()
             || self.ui_at.is_none_or(|at| at.elapsed() >= TITLE_FRAME_WAIT)
     }
+    /// Warpzone fork (Android): the app went to the background and its window surface with it.
+    #[cfg(target_os = "android")]
+    pub(super) fn suspended(&mut self, _: &ActiveEventLoop) {
+        self.background = true;
+        horizon_client::android::set_background(true);
+        if let Some(renderer) = &mut self.renderer {
+            renderer.drop_surface();
+        }
+    }
     pub(super) fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        // Warpzone fork (Android): back from the background, the window has a new surface.
+        #[cfg(target_os = "android")]
+        if self.window.is_some() {
+            self.background = false;
+            horizon_client::android::set_background(false);
+            if let Some(renderer) = &mut self.renderer
+                && let Err(e) = renderer.recreate_surface()
+            {
+                log::warn!("Horizon: no surface after resuming: {e}");
+            }
+            return;
+        }
         if self.window.is_some() {
             return;
         }
@@ -268,6 +332,13 @@ impl Loading {
             event_loop.exit();
             return;
         }
+        // Warpzone fork (Android): in the background the loader keeps going; its results
+        // (the title artwork's renderer) wait for the window's surface, and the loop sleeps
+        // until the activity wakes it instead of spinning.
+        if self.background {
+            event_loop.set_control_flow(ControlFlow::Wait);
+            return;
+        }
         if let Err(error) = self.poll_menu_resources() {
             self.error = Some(error);
             event_loop.exit();
@@ -314,20 +385,47 @@ impl Loading {
             self.started.elapsed().as_secs_f32(),
             self.settings.file.double("panoramaScrollSpeed") as f32,
         );
+        let mut presented = false;
         if let Some(renderer) = &mut self.renderer {
             match renderer.render(&frame) {
-                Ok(true) if self.gui.is_some() && self.menu.pending.is_none() => {
-                    self.title_drawn = true;
+                Ok(drawn) => {
+                    presented = drawn;
+                    if drawn && self.gui.is_some() && self.menu.pending.is_none() {
+                        self.title_drawn = true;
+                    }
                 }
-                Ok(_) => {}
-                Err(e) => log::warn!("Horizon: loading screen frame failed: {e}"),
+                Err(e) => {
+                    log::warn!("Horizon: loading screen frame failed: {e}");
+                    // Warpzone fork (Android): a lost device never draws again; the screen
+                    // stayed black for good. End the start with the error (reported) instead.
+                    #[cfg(target_os = "android")]
+                    if renderer.device_lost() {
+                        self.error = Some(e);
+                    }
+                }
             }
         }
-        if !self.shown {
+        // Warpzone fork (Android): the activity's overlay goes once a frame is really on the
+        // screen; a skipped one (no surface yet) uncovered a black window. But the overlay's
+        // own window can keep the surface from presenting (the acquire reports it occluded on
+        // an Adreno 615 tablet: every frame "skipped", the overlay up for ever, 0.2.22 to
+        // 0.2.24), so after a short while of attempts it goes anyway.
+        let attempted = self.renderer.is_some() && self.window.is_some();
+        if attempted && self.first_attempt.is_none() {
+            self.first_attempt = Some(Instant::now());
+        }
+        let waited = self
+            .first_attempt
+            .is_some_and(|at| at.elapsed() >= Duration::from_millis(1500));
+        if !self.shown && (presented || waited || cfg!(not(target_os = "android"))) {
             self.shown = true;
+            // Warpzone fork (Android): the activity's loading overlay covered the window
+            // while the renderer was built.
+            #[cfg(target_os = "android")]
+            horizon_client::android::first_frame();
             startup::mark("loading_screen.shown");
             log::info!(
-                "Horizon: loading screen shown after {} ms",
+                "Horizon: loading screen shown after {} ms (presented: {presented})",
                 self.started.elapsed().as_millis()
             );
         }
@@ -458,6 +556,14 @@ pub(super) enum App {
     Ready(Box<dyn GameApp<'static>>),
 }
 impl ApplicationHandler for App {
+    // Warpzone fork (Android): the window surface goes with the app to the background.
+    #[cfg(target_os = "android")]
+    fn suspended(&mut self, event_loop: &ActiveEventLoop) {
+        match self {
+            App::Loading(loading) => loading.suspended(event_loop),
+            App::Ready(game) => game.suspended(event_loop),
+        }
+    }
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         match self {
             App::Loading(loading) => loading.resumed(event_loop),

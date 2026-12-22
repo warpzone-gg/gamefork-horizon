@@ -90,6 +90,16 @@ use std::{
 /// IntegratedServer.MAX_PLAYERS.
 pub const MAX_PLAYERS: usize = 8;
 
+/// Warpzone fork: the integrated server's player limit: [`horizon_warpzone::MAX_PLAYERS`] (16,
+/// a Warpzone room's size) unless `HORIZON_WARPZONE=0`, then vanilla's [`MAX_PLAYERS`].
+pub fn integrated_max_players() -> usize {
+    if horizon_warpzone::enabled() {
+        horizon_warpzone::MAX_PLAYERS
+    } else {
+        MAX_PLAYERS
+    }
+}
+
 /// Messages from the connection threads to the game thread.
 pub enum NetEvent {
     /// Frozen receiver identity and credit, retained through its main root transaction.

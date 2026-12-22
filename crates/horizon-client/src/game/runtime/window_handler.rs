@@ -579,7 +579,27 @@ impl Game<'_> {
 }
 
 impl ApplicationHandler for Game<'_> {
+    /// Warpzone fork (Android): the app went to the background and its window surface with it.
+    #[cfg(target_os = "android")]
+    fn suspended(&mut self, _: &ActiveEventLoop) {
+        #[cfg(target_os = "android")]
+        horizon_client::android::set_background(true);
+        if let Some(renderer) = &mut self.renderer {
+            renderer.drop_surface();
+        }
+    }
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        // Warpzone fork (Android): back from the background, the window has a new surface.
+        #[cfg(target_os = "android")]
+        if self.window.is_some() {
+            horizon_client::android::set_background(false);
+            if let Some(renderer) = &mut self.renderer
+                && let Err(e) = renderer.recreate_surface()
+            {
+                log::warn!("Horizon: no surface after resuming: {e}");
+            }
+            return;
+        }
         if self.window.is_some() {
             return;
         }
@@ -642,6 +662,15 @@ impl ApplicationHandler for Game<'_> {
         self.previous = Instant::now();
     }
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        // Warpzone fork (Android): the touchscreen is the pointing device; a finger becomes the
+        // on-screen controls in the world and the mouse in menus (game/touch.rs).
+        #[cfg(target_os = "android")]
+        if let WindowEvent::Touch(touch) = &event {
+            if self.window.as_ref().is_some_and(|w| w.id() == id) {
+                self.touch(event_loop, id, touch);
+            }
+            return;
+        }
         let key = if self.window.as_ref().is_some_and(|w| w.id() == id)
             && !self.scripted_run()
             && !self.unclaimed_window
@@ -688,6 +717,12 @@ impl ApplicationHandler for Game<'_> {
         }
     }
     fn device_event(&mut self, event_loop: &ActiveEventLoop, _: DeviceId, event: DeviceEvent) {
+        // Warpzone fork (Android): a controller arrives as raw device events (the patched winit
+        // backend in third_party/winit): game/interface/pad/android.rs.
+        #[cfg(target_os = "android")]
+        if self.pad_device_event(&event) {
+            return;
+        }
         // A mod's own screen that grabbed the pointer reads its motion itself.
         if !self.scripted_run()
             && self.captured

@@ -7,6 +7,8 @@ use key_codes::{
 use loading_screen::{
     App, Loading, leave_fullscreen_after, missing_resources, run_event_loop, unclean_start_recovery,
 };
+// Warpzone fork: the arguments (Android: HORIZON_ARGS) and the event loop (Android: the activity's).
+pub(crate) use loading_screen::{event_loop, process_args};
 use motion_ids::{motion_at, motion_block_entity};
 use resource_load::{
     Progress, launch_world, load_resources, named_scope, owns_device_loss_marker,
@@ -249,6 +251,8 @@ enum Screen {
     /// A screen of a native mod's own (`mod_screen_open`): it draws and
     /// takes its input through the screen hooks.
     Mod,
+    /// Warpzone fork: warp mode's menu instead of the pause menu (game/warpzone/warp_menu.rs).
+    Warp,
     /// PvP & HUD's widget editor (game/interface/hud_editor.rs).
     HudEditor,
     /// Horizon Studio script screen (`studio_screen_open`): canvas draws
@@ -274,6 +278,7 @@ impl Screen {
             Screen::Advancements => "advancements",
             Screen::WorldOptions => "world_options",
             Screen::Friends => "friends",
+            Screen::Warp => "warp",
             Screen::Social => "social",
             Screen::CommandBlock => "command_block",
             Screen::BlockEditor => "block_editor",
@@ -1166,6 +1171,11 @@ struct Game<'a> {
     ime_allowed: bool,
     /// The candidate window's area last given to the window, in pixels.
     ime_area: Option<[i32; 4]>,
+    /// Warpzone fork (Android): the focused field's caret row last frame (window pixels, top
+    /// and bottom), and whether a finger went down on it since the last `sync_ime`. The soft
+    /// keyboard only opens for a tap on the field, not for a field that takes the focus itself.
+    ime_row: Option<[f32; 2]>,
+    ime_tap: bool,
     /// When the window lost focus, while it is still without
     /// (`Minecraft.lastActiveTime`: pausing waits 500 ms).
     focus_lost: Option<Instant>,
@@ -1177,6 +1187,12 @@ struct Game<'a> {
     video_modes: horizon_client::window::VideoModeList,
     /// MouseHandler's accumulated look and wheel state.
     mouse: MouseLook,
+    /// Warpzone fork (Android): the touchscreen finger mapped to the cursor, and the on-screen
+    /// controls it drives (`game/touch.rs`).
+    #[cfg(any(target_os = "android", test))]
+    touch: Option<(u64, (f64, f64))>,
+    #[cfg(any(target_os = "android", test))]
+    touch_ui: touch::Touch,
     /// An agent moved the mouse (`mouse-move`) since the pointer was last
     /// grabbed or released: its motion turns the view like a grabbed pointer.
     agent_pointer: bool,
@@ -1536,6 +1552,10 @@ struct Game<'a> {
     carrier_retention_snapshot: Vec<(u128, u32)>,
     /// Offline-to-account UUID migration: loaded entities retain the old UUID until saved.
     owner_migration: Option<(u128, u128)>,
+    /// Warpzone fork: the guests whose characters moved from an earlier UUID to their
+    /// account's this session (`playerdata::adopt_earlier`): entities still naming the old one
+    /// follow as they load.
+    warpzone_migrations: Vec<(u128, u128)>,
     /// The world's data packs' content tables, when it has packs (`None`
     /// keeps `Resources.rest`'s own in use).
     world_tables: Option<WorldTables>,
@@ -1894,6 +1914,8 @@ struct Game<'a> {
     /// The open world is shared behind an invite code (game/network/friends.rs).
     #[cfg(feature = "friends")]
     friends: Option<friends::Sharing>,
+    /// Warpzone fork: warp mode (ESC opens the warp menu), on P1's game.
+    warp: Option<warp_menu::Warp>,
     /// The Social Interactions screen and the players whose chat is hidden (game/network/social.rs).
     social: social::Social,
     world_options: Option<lan_screen::WorldOptions>,
@@ -2512,7 +2534,13 @@ impl Game<'_> {
             let eye = [x, y + f64::from(e.eye_height), z];
             return Some((eye, pick_view_vector(e.y_rot, e.x_rot)));
         }
-        Some((self.eye_position()?, pick_view_vector(self.yaw, self.pitch)))
+        let eye = self.eye_position()?;
+        // Warpzone fork (Android): a finger aims at what is under it (game/touch.rs).
+        #[cfg(target_os = "android")]
+        if let Some(dir) = self.touch_aim(eye) {
+            return Some((eye, dir));
+        }
+        Some((eye, pick_view_vector(self.yaw, self.pitch)))
     }
     /// `Player.blockInteractionRange`: the block pick's and mining's reach.
     fn reach(&self) -> f64 {
@@ -5285,6 +5313,8 @@ impl Game<'_> {
             return;
         }
         if !dialog && self.screen == Screen::Options {
+            // Warpzone fork: P1's profile page (the title's account button).
+            self.tick_player_switch();
             if self.title.is_none() {
                 self.flush_skin_slots();
                 self.update_remote_skins();
@@ -5301,6 +5331,16 @@ impl Game<'_> {
         }
         self.settle_title_toasts();
         if let Some(title) = &mut self.title {
+            // Warpzone fork: the world sync's questions (P1 only).
+            if !self.options.split_guest
+                && let Some(n) = warpzone_sync::tick(title, &self.options.player_name())
+            {
+                self.options.player_name = Some(n);
+            }
+            // Warpzone fork: P1's account, and the button that picks another.
+            if !self.options.split_guest && horizon_warpzone::enabled() {
+                title.warpzone_player = Some(self.options.player_name());
+            }
             if std::mem::take(&mut title.onboarding_finished) {
                 // Options.onboardingAccessibilityFinished.
                 self.settings.file.set(
@@ -5760,6 +5800,7 @@ impl Game<'_> {
             }
             Screen::WorldOptions => self.draw_world_options(batch),
             Screen::Friends => self.draw_friends_screen(batch),
+            Screen::Warp => self.draw_warp_menu(batch),
             Screen::Social => self.draw_social_screen(batch),
             Screen::ServerLinks => self.draw_server_links(batch),
             Screen::ConfirmLink => self.draw_confirm_link(batch),
@@ -5802,6 +5843,11 @@ impl Game<'_> {
         self.draw_studio_bars(batch);
         if show_hud {
             self.draw_pad_guide(batch, guide_from);
+        }
+        // Warpzone fork (Android): a phone's controls belong to the world, not to the menus.
+        #[cfg(target_os = "android")]
+        if self.screen == Screen::Playing && self.title.is_none() && !self.ui.hide_gui {
+            self.draw_touch_controls(batch);
         }
     }
 
@@ -6910,6 +6956,7 @@ impl Game<'_> {
         // final save must not run: the lock below only marks tag tables.
         self.world_adopted = false;
         self.owner_migration = owner_migration;
+        self.warpzone_migrations.clear();
         // Saves and chunk readers share the same placeholder IDs.
         self.world_biomes = Some(biomes);
         self.world_biomes_base = self.world_biomes.clone();
@@ -10905,6 +10952,9 @@ impl Game<'_> {
                         Screen::Friends if pressed && button == MouseButton::Left => {
                             self.friends_screen_click()
                         }
+                        Screen::Warp if pressed && button == MouseButton::Left => {
+                            self.warp_menu_click()?
+                        }
                         Screen::Social if pressed && button == MouseButton::Left => {
                             self.social_click()
                         }
@@ -11497,6 +11547,11 @@ impl Game<'_> {
                                 "Horizon: first frame after {} ms",
                                 self.started.elapsed().as_millis()
                             );
+                            // Warpzone fork (Android): the activity's loading overlay goes
+                            // now at the latest (a start whose loading screen never
+                            // presented a frame kept it up: loading_screen.rs).
+                            #[cfg(target_os = "android")]
+                            horizon_client::android::first_frame();
                         }
                         if self.title.is_some() {
                             self.perf.title_shown();
@@ -11774,11 +11829,17 @@ impl<'a> Game<'a> {
             focus_after_run: None,
             ime_allowed: false,
             ime_area: None,
+            ime_row: None,
+            ime_tap: false,
             focus_lost: None,
             modifiers: winit::keyboard::ModifiersState::empty(),
             fullscreen: horizon_client::window::FullscreenState::new(false),
             video_modes: Default::default(),
             mouse: MouseLook::default(),
+            #[cfg(any(target_os = "android", test))]
+            touch: None,
+            #[cfg(any(target_os = "android", test))]
+            touch_ui: touch::Touch::default(),
             agent_pointer: false,
             smooth_camera: false,
             toggles: Default::default(),
@@ -11975,6 +12036,7 @@ impl<'a> Game<'a> {
             world_root: PathBuf::new(),
             carrier_retention_snapshot: Vec::new(),
             owner_migration: None,
+            warpzone_migrations: Vec::new(),
             world_flat: false,
             world_debug: false,
             server_trips: Vec::new(),
@@ -12182,6 +12244,7 @@ impl<'a> Game<'a> {
             game_tests: game_tests::GameTests::default(),
             #[cfg(feature = "friends")]
             friends: None,
+            warp: None,
             social: Default::default(),
             debug_keys: Default::default(),
             debug_charts: Default::default(),
@@ -12406,6 +12469,15 @@ pub(crate) fn run_with(
     {
         horizon_threads::catch_stop_signals();
     }
+    // Warpzone fork: lighter defaults on a handheld (PortMaster), once.
+    if options.execution_role.is_client() {
+        warpzone_prepare::handheld_defaults();
+        // Warpzone fork: the launcher's common settings, and P1 online for friends.
+        warpzone_prepare::common_settings();
+        if !options.split_guest {
+            horizon_warpzone::presence::ensure(&options.player_name());
+        }
+    }
     let started = Instant::now();
     // A dedicated server times its spans always, so its slow ring holds the steps of a lag spike (microseconds a tick).
     if options.spikes.is_none()
@@ -12434,7 +12506,16 @@ pub(crate) fn run_with(
         if !options.offscreen && !synchronous_startup(&options) {
             log::error!("Horizon: {error}");
             let settings = Settings::load(&Game::options_path());
+            // Warpzone fork: prepare from the player's own Minecraft, then start again.
+            if horizon_warpzone::enabled() {
+                return warpzone_prepare::show(&vanilla_root, &settings);
+            }
             return no_resources::show(&vanilla_root, &settings);
+        }
+        // Warpzone fork: a run without a window (scripts, tests) prepares in the console.
+        if horizon_warpzone::enabled() && options.execution_role.is_client() {
+            let dir = warpzone_prepare::prepare_now()?;
+            return warpzone_prepare::restart(&dir);
         }
         return Err(error.into());
     }

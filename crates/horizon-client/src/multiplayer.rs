@@ -546,7 +546,11 @@ fn entry_address(
             // A LAN game joins its sender's IP and announced port, never the
             // listed text as a host name. One that names no port passes its
             // listed text, which the LAN connection refuses as an invalid address.
-            .map(|g| (g.join.map_or(g.address, |a| a.to_string()), true, None)),
+            // Warpzone fork: a Warpzone room is joined through its tunnel, not as a LAN world.
+            .map(|g| {
+                let lan = !crate::lan::discovery::is_warpzone(&g);
+                (g.join.map_or(g.address, |a| a.to_string()), lan, None)
+            }),
     }
 }
 
@@ -976,7 +980,8 @@ impl Screen {
                     quarter(h) + 96.0 + 18.0,
                     200.0,
                     &crate::lang::get_or("horizon.multiplayer.join", "Join"),
-                    crate::net::is_invite(code, false),
+                    // Warpzone fork: a Warpzone room code joins too.
+                    crate::net::is_invite(code, false) || crate::net::warpzone_code(code).is_some(),
                     56,
                 ),
                 b(
@@ -1481,13 +1486,26 @@ impl Screen {
                         }
                         Row::Lan(k) => {
                             let game = &games[k];
-                            let header = crate::lang::get_or("lanServer.title", "LAN World");
+                            // Warpzone fork: a Warpzone room's row names it so.
+                            let header = if crate::lan::discovery::is_watch(game) {
+                                crate::lang::get_or(
+                                    "horizon.warpzone.watch_title",
+                                    "Watch a Warpzone World",
+                                )
+                            } else if crate::lan::discovery::is_warpzone(game) {
+                                crate::lang::get_or("horizon.warpzone.room_title", "Warpzone World")
+                            } else {
+                                crate::lang::get_or("lanServer.title", "LAN World")
+                            };
                             batch.text(atlas, &header, cx + 35.0, cy + 1.0, u32::MAX, false);
                             batch.text(atlas, &game.motd, cx + 35.0, cy + 12.0, gray, false);
                             // NetworkServerEntry.extractContent: `hideServerAddress`
                             // draws HIDDEN_ADDRESS_TEXT in the address's place.
                             let address = if hide_address {
                                 crate::lang::get_or("selectServer.hiddenAddress", "(Hidden)")
+                            } else if crate::lan::discovery::is_warpzone(game) {
+                                // Warpzone fork: `Warpzone room ID` for a room.
+                                crate::net::shown_address(&game.address)
                             } else {
                                 game.shown_address()
                             };
@@ -2022,6 +2040,13 @@ impl Screen {
                 };
             }
             (Self::Friend { code, relay, .. }, Some(56)) => {
+                if let Some(room) = crate::net::warpzone_code(code) {
+                    return Outcome::Connect {
+                        address: format!("{}{room}", crate::net::WARPZONE),
+                        lan: false,
+                        server_name: None,
+                    };
+                }
                 if crate::net::is_invite(code, false) {
                     crate::net::save_friends_relay(relay.trim());
                     let code: String = code.chars().filter(|c| !c.is_whitespace()).collect();
@@ -2369,7 +2394,9 @@ pub fn remember_direct_join(saves: &Path, address: &str) {
 /// friend (a short relay code could be a host name, so it needs Join a Friend).
 pub(crate) fn direct_address(address: &str) -> String {
     let code: String = address.chars().filter(|c| !c.is_whitespace()).collect();
-    if crate::net::is_invite(&code, true) {
+    if let Some(room) = crate::net::warpzone_code(&code) {
+        format!("{}{room}", crate::net::WARPZONE)
+    } else if crate::net::is_invite(&code, true) {
         format!("{}{code}", crate::net::FRIEND)
     } else {
         address.trim().to_owned()
@@ -2654,6 +2681,16 @@ mod tests {
         for host in ["localhost", "example.org:25566", "abcdefgh", "[::1]:25568"] {
             assert_eq!(direct_address(&format!(" {host} ")), host);
         }
+    }
+
+    /// Warpzone fork: a room's code or invite link typed in Direct Connection joins the room;
+    /// the invite's secret never shows.
+    #[test]
+    fn direct_connection_joins_a_warpzone_code_or_invite_link() {
+        assert_eq!(direct_address("abc-def"), "warpzone:ABCDEF");
+        let joined = direct_address("https://warpzone.gg/join/k3x9q2m7ab#s3cr3t");
+        assert_eq!(joined, "warpzone:warpzone.gg/k3x9q2m7ab#s3cr3t");
+        assert_eq!(crate::net::shown_address(&joined), "Warpzone room k3x9q2m7ab");
     }
 
     #[test]

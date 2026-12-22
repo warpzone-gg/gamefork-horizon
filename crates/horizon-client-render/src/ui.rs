@@ -650,6 +650,22 @@ pub fn action_button(
         None,
     );
 }
+/// Warpzone fork: a [`button`] whose label stays out of the `room` pixels on its left, where the
+/// warp menu draws its key cap or controller glyph.
+#[allow(clippy::too_many_arguments)]
+pub fn button_room(
+    batch: &mut HudBatch,
+    atlas: &HudAtlas,
+    rect: [f32; 4],
+    label: &Text,
+    active: bool,
+    hover: bool,
+    room: f32,
+) {
+    button_with_room(batch, atlas, rect, label, active, hover, false, room, None, |rect| {
+        crate::widgets::Narratable::button(label.plain(), rect, active)
+    });
+}
 /// A [`button`] that vanilla narrates as another widget (a `CycleButton`, a
 /// `LockIconButton`): `narration` builds what it records from its rectangle,
 /// and only while the narrator records.

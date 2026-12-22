@@ -1677,3 +1677,38 @@ fn a_saved_impulse_context_comes_back_and_an_ended_one_leaves_no_impact_point() 
     );
     assert_eq!(back.loaded_body.unwrap().impulse, ImpulseContext::default());
 }
+
+/// Warpzone fork: a character adopted from an earlier UUID keeps its statistics and
+/// advancements, and a file already under the new UUID is not overwritten.
+#[test]
+fn an_adopted_character_keeps_its_stats_and_advancements() {
+    let (old, new) = (
+        horizon_protocol::crypto::offline_uuid("Alex"),
+        0xcb2fa232_453b_87ee_a431_b4b5358c6cc7_u128,
+    );
+    let dir = world("adopt-records");
+    save(&holding(old, "minecraft:diamond", 5), &dir);
+    let json = |dir: &str, u: u128| PathBuf::from(format!("players/{dir}/{}.json", uuid_string(u)));
+    let at = |p: PathBuf| dir.join(p);
+    for d in ["stats", "advancements"] {
+        std::fs::create_dir_all(dir.join("players").join(d)).unwrap();
+    }
+    std::fs::write(at(json("stats", old)), "{\"jumps\":7}").unwrap();
+    std::fs::write(at(json("advancements", old)), "{\"a\":1}").unwrap();
+    std::fs::write(at(json("advancements", new)), "{\"mine\":1}").unwrap();
+    assert_eq!(adopt_earlier(&dir, new, &[old]), Some(old));
+    assert_eq!(
+        std::fs::read_to_string(at(json("stats", new))).unwrap(),
+        "{\"jumps\":7}"
+    );
+    assert!(!at(json("stats", old)).exists());
+    assert_eq!(
+        std::fs::read_to_string(at(json("advancements", new))).unwrap(),
+        "{\"mine\":1}"
+    );
+    let mut g = guest();
+    g.uuid = new;
+    assert!(load(&mut g, &dir, &Default::default()));
+    assert_eq!(first_item(&g), Some(("minecraft:diamond", 5)));
+    let _ = std::fs::remove_dir_all(&dir);
+}

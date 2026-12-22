@@ -206,19 +206,30 @@ impl WorldRequest {
         // file, its `UUID` and level.dat's `singleplayer_uuid`. Its entities follow as
         // their chunks load (`owner_migration`, `entity_nbt::migrate_player_uuid`).
         let owner_migration = owner.and_then(|(player, account)| {
-            let old = horizon_protocol::crypto::offline_uuid(&player);
+            let mut old = horizon_protocol::crypto::offline_uuid(&player);
             (old != account).then(|| {
                 if created {
                     // `IntegratedServer.initServer` saves with the profile before the first
                     // tick: a world made under the account names it from its first level.dat.
                     level.player_uuid = Some(horizon_client::lan::playerdata::uuid_ints(account));
-                } else if horizon_client::lan::playerdata::migrate_owner(
-                    &save_root, &mut level, old, account,
-                ) {
-                    log::info!(
-                        "Horizon: \"{folder}\" was made under the offline profile; \
-                         its owner moved to the account's UUID"
-                    );
+                } else {
+                    // Warpzone fork: a Warpzone account's character may also be under the
+                    // UUID of its key, from before the account was registered
+                    // (`horizon_warpzone::identity`); the newest such name moves.
+                    let earlier = horizon_warpzone::identity::earlier(account, &player, old);
+                    let earlier = if earlier.is_empty() { vec![old] } else { earlier };
+                    for from in earlier {
+                        if horizon_client::lan::playerdata::migrate_owner(
+                            &save_root, &mut level, from, account,
+                        ) {
+                            log::info!(
+                                "Horizon: \"{folder}\" was made under the offline profile; \
+                                 its owner moved to the account's UUID"
+                            );
+                            old = from;
+                            break;
+                        }
+                    }
                 }
                 (old, account)
             })

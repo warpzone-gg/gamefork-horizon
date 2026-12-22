@@ -1,0 +1,211 @@
+diff -ru a/native_activity/glue.rs b/native_activity/glue.rs
+--- a/src/native_activity/glue.rs	2026-11-05 09:06:26.956086769 +0000
++++ b/src/native_activity/glue.rs	2026-11-05 09:06:26.958266411 +0000
+@@ -6,7 +6,8 @@
+     ops::Deref,
+     panic::catch_unwind,
+     ptr::{self, NonNull},
+-    sync::{Arc, Condvar, Mutex, Weak},
++    sync::{Arc, Condvar, Mutex, MutexGuard, Weak},
++    time::{Duration, Instant},
+ };
+ 
+ use jni::{objects::JObject, refs::Global, vm::AttachConfig};
+@@ -243,6 +244,9 @@
+     pub destroy_requested: bool,
+     pub thread_state: NativeThreadState,
+     pub app_has_saved_state: bool,
++    /// Horizon (Warpzone fork): a lifecycle wait gave up on the app thread and it has not
++    /// taken a command since; further waits return at once until it does.
++    pub stalled: bool,
+ 
+     pub pending_input_queue: *mut ndk_sys::AInputQueue,
+     pub pending_window: Option<NativeWindow>,
+@@ -389,6 +393,7 @@
+                 destroy_requested: false,
+                 thread_state: NativeThreadState::Init,
+                 app_has_saved_state: false,
++                stalled: false,
+                 destroyed: false,
+                 pending_input_queue: ptr::null_mut(),
+                 pending_window: None,
+@@ -397,6 +402,39 @@
+         }
+     }
+ 
++    /// Horizon (Warpzone fork): Java's lifecycle callbacks wait for the app thread, and
++    /// Android kills an app whose UI thread stalls for 5 s on an input or focus event (an
++    /// ANR). The app thread can be busy for seconds (a renderer built while loading), so
++    /// these waits give up after [`LIFECYCLE_WAIT`]; the command stays queued and the app
++    /// thread acts on it when it next polls. Once one wait gave up, the next ones return at
++    /// once until the app thread takes a command again, so a screen lock (pause, stop,
++    /// window gone) blocks the UI thread for one wait at most.
++    fn wait_bounded<'a>(
++        &self,
++        mut guard: MutexGuard<'a, NativeActivityState>,
++        what: &str,
++        pending: impl Fn(&NativeActivityState) -> bool,
++    ) -> (MutexGuard<'a, NativeActivityState>, bool) {
++        let budget = if guard.stalled {
++            Duration::ZERO
++        } else {
++            LIFECYCLE_WAIT
++        };
++        let deadline = Instant::now() + budget;
++        while guard.thread_state == NativeThreadState::Running && pending(&guard) {
++            let now = Instant::now();
++            if now >= deadline {
++                if !guard.stalled {
++                    log::warn!("{what}: the app thread is busy; not waiting for it (ANR)");
++                }
++                guard.stalled = true;
++                return (guard, false);
++            }
++            guard = self.cond.wait_timeout(guard, deadline - now).unwrap().0;
++        }
++        (guard, true)
++    }
++
+     pub fn notify_destroyed(&self) {
+         let mut guard = self.mutex.lock().unwrap();
+         guard.destroyed = true;
+@@ -440,21 +478,17 @@
+ 
+     pub fn notify_window_resized(&self, native_window: *mut ndk_sys::ANativeWindow) {
+         let mut guard = self.mutex.lock().unwrap();
+-        // set_window always syncs .pending_window back to .window before returning. This callback
+-        // from Android can never arrive at an interim state, and validates that Android:
+-        // 1. Only provides resizes in between onNativeWindowCreated and onNativeWindowDestroyed;
+-        // 2. Doesn't call it on a bogus window pointer that we don't know about.
+-        debug_assert_eq!(guard.window.as_ref().unwrap().ptr().as_ptr(), native_window);
++        // Horizon (Warpzone fork): `set_window` no longer always waits until the app thread
++        // took the window (`wait_bounded`), so `.window` may lag: no assertion on it here.
++        let _ = native_window;
+         guard.write_cmd(AppCmd::WindowResized);
+     }
+ 
+     pub fn notify_window_redraw_needed(&self, native_window: *mut ndk_sys::ANativeWindow) {
+         let mut guard = self.mutex.lock().unwrap();
+-        // set_window always syncs .pending_window back to .window before returning. This callback
+-        // from Android can never arrive at an interim state, and validates that Android:
+-        // 1. Only provides resizes in between onNativeWindowCreated and onNativeWindowDestroyed;
+-        // 2. Doesn't call it on a bogus window pointer that we don't know about.
+-        debug_assert_eq!(guard.window.as_ref().unwrap().ptr().as_ptr(), native_window);
++        // Horizon (Warpzone fork): `set_window` no longer always waits until the app thread
++        // took the window (`wait_bounded`), so `.window` may lag: no assertion on it here.
++        let _ = native_window;
+         guard.write_cmd(AppCmd::WindowRedrawNeeded);
+     }
+ 
+@@ -482,24 +516,22 @@
+     unsafe fn set_window(&self, window: Option<NativeWindow>) {
+         let mut guard = self.mutex.lock().unwrap();
+ 
+-        // The pending_window state should only be set while in this method, and since
+-        // it doesn't allow re-entrance and is cleared before returning then we expect
+-        // this to be None
+-        debug_assert!(guard.pending_window.is_none(), "NativeWindow update clash");
+-
++        // Horizon (Warpzone fork): the wait is bounded (`wait_bounded`). A window whose
++        // InitWindow the app thread has not taken yet stays pending until it does (the
++        // InitWindow clears it); a later call replaces it, and an InitWindow that then finds
++        // no window is skipped (`poll_events`).
+         if guard.window.is_some() {
+             guard.write_cmd(AppCmd::TermWindow);
+         }
++        let target = window.clone();
+         guard.pending_window = window;
+         if guard.pending_window.is_some() {
+             guard.write_cmd(AppCmd::InitWindow);
+         }
+-        while guard.thread_state == NativeThreadState::Running
+-            && guard.window != guard.pending_window
+-        {
+-            guard = self.cond.wait(guard).unwrap();
++        let (mut guard, _) = self.wait_bounded(guard, "native window", |g| g.window != target);
++        if target.is_none() {
++            guard.pending_window = None;
+         }
+-        guard.pending_window = None;
+     }
+ 
+     unsafe fn set_content_rect(&self, rect: *const ndk_sys::ARect) {
+@@ -520,9 +552,8 @@
+         };
+         guard.write_cmd(cmd);
+ 
+-        while guard.thread_state == NativeThreadState::Running && guard.activity_state != state {
+-            guard = self.cond.wait(guard).unwrap();
+-        }
++        // Horizon (Warpzone fork): bounded, see `wait_bounded`.
++        let _ = self.wait_bounded(guard, "activity state", |g| g.activity_state != state);
+     }
+ 
+     fn request_save_state(&self) -> (*mut libc::c_void, libc::size_t) {
+@@ -531,12 +562,16 @@
+         // The state_saved flag should only be set while in this method, and since
+         // it doesn't allow re-entrance and is cleared before returning then we expect
+         // this to be None
+-        debug_assert!(!guard.app_has_saved_state, "SaveState request clash");
++        // Horizon (Warpzone fork): bounded, see `wait_bounded`; an answer to an earlier
++        // request that gave up is not this one's.
++        guard.app_has_saved_state = false;
+         guard.write_cmd(AppCmd::SaveState);
+-        while guard.thread_state == NativeThreadState::Running && !guard.app_has_saved_state {
+-            guard = self.cond.wait(guard).unwrap();
+-        }
++        let (mut guard, done) =
++            self.wait_bounded(guard, "saved state", |g| !g.app_has_saved_state);
+         guard.app_has_saved_state = false;
++        if !done {
++            return (ptr::null_mut(), 0);
++        }
+ 
+         // `ANativeActivity` explicitly documents that it expects save state to be
+         // given via a `malloc()` allocated pointer since it will automatically
+@@ -600,6 +635,8 @@
+         input_queue_ident: libc::c_int,
+     ) {
+         log::trace!("Pre: AppCmd::{:#?}", cmd);
++        // Horizon (Warpzone fork): the app thread answers again (`wait_bounded`).
++        self.mutex.lock().unwrap().stalled = false;
+         match cmd {
+             AppCmd::InputQueueChanged => {
+                 let mut guard = self.mutex.lock().unwrap();
+@@ -613,6 +650,8 @@
+             AppCmd::InitWindow => {
+                 let mut guard = self.mutex.lock().unwrap();
+                 guard.window = guard.pending_window.clone();
++                // Horizon (Warpzone fork): taken; `set_window` may have returned already.
++                guard.pending_window = None;
+                 self.cond.notify_one();
+             }
+             AppCmd::Resume | AppCmd::Start | AppCmd::Pause | AppCmd::Stop => {
+@@ -705,6 +744,10 @@
+     })
+ }
+ 
++/// Horizon (Warpzone fork): how long a lifecycle callback waits for the app thread
++/// (`WaitableNativeActivityState::wait_bounded`); Android's input timeout is 5 s.
++const LIFECYCLE_WAIT: Duration = Duration::from_millis(1500);
++
+ unsafe extern "C" fn on_start(activity: *mut ndk_sys::ANativeActivity) {
+     abort_on_panic(|| {
+         log::debug!("Start: {:p}\n", activity);
+diff -ru a/native_activity/mod.rs b/native_activity/mod.rs
+--- a/src/native_activity/mod.rs	2026-11-05 09:06:26.956134335 +0000
++++ b/src/native_activity/mod.rs	2026-11-05 09:06:26.958368077 +0000
+@@ -280,6 +280,13 @@
+                                     LOOPER_ID_INPUT,
+                                 );
+ 
++                                // Horizon (Warpzone fork): an InitWindow whose window was
++                                // destroyed before the app thread got to it (glue's bounded
++                                // `set_window`) has nothing to offer.
++                                let main_cmd = main_cmd.filter(|_| {
++                                    ipc_cmd != glue::AppCmd::InitWindow
++                                        || self.native_activity.mutex.lock().unwrap().window.is_some()
++                                });
+                                 if let Some(main_cmd) = main_cmd {
+                                     trace!("Invoking callback for ID_MAIN command = {main_cmd:?}");
+                                     callback(PollEvent::Main(main_cmd));

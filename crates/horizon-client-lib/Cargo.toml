@@ -56,6 +56,8 @@ horizon-anticheat = { path = "../horizon-anticheat" }
 horizon-shaders = { path = "../horizon-shaders" }
 # Horizon's own shader packs: the format, the stages and the check (docs/shaders.md).
 horizon-shader-api = { path = "../horizon-shader-api" }
+# Warpzone fork: accounts per player, rooms, the tunnel, fault reports.
+horizon-warpzone = { path = "../horizon-warpzone" }
 # The narrator (GameNarrator): text-to-speech of chat, system messages and screens.
 horizon-narrator = { path = "../horizon-narrator" }
 # Horizon mods: sandboxed WebAssembly components, off unless installed and turned on (docs/modding/src/how-to/content-mods.md).

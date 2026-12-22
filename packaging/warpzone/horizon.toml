@@ -1,0 +1,225 @@
+# Warpzone descriptor for Horizon (hosted releases on warpzone.gg).
+# The release workflow (.github/workflows/warpzone-release.yml) sends it with every release. Validate:
+#   warpzone-server check-games packaging/warpzone
+id = "horizon"
+name = "Horizon"
+steamgriddb = 5248835   # Minecraft: Java Edition, https://www.steamgriddb.com/game/5248835
+tagline = "Minecraft: Java Edition 26.3 rewritten in Rust, with splitscreen and online play through Warpzone"
+description = """
+Horizon is Minecraft: Java Edition 26.3 rebuilt on a new engine in Rust, played from your own copy: the same worlds, rules and terrain, checked against the Java game.
+
+This build adds Warpzone: every player plays as their own Warpzone account, splitscreen is on (a second controller presses a button to join, up to 16 views), and Play with Friends opens your world as a Warpzone room that friends join with a 6-letter code or from the launcher.
+
+You need your own copy of Minecraft: Java Edition 26.3: the game prepares its files from it on the first start (a minute or two). Nothing of Minecraft is included or downloaded except Mojang's free server jar. Not an official Minecraft product; not approved by or associated with Mojang or Microsoft."""
+accent = "#5d9c3f"
+motif = "blocks"
+tier = 2
+local_players = 16
+status = "preview"
+requires = "Your own Minecraft: Java Edition 26.3 (played once in the official launcher)"
+
+[install]
+hosted = true
+prerelease = true
+unpack = "extract"
+assets = { linux = "horizon-*-linux-x86_64.tar.gz", deck = "horizon-*-linux-x86_64.tar.gz", windows = "horizon-*-windows-x86_64.zip", macos = "horizon-*-macos-universal.tar.gz", portmaster = "horizon-*-portmaster.zip", android = "horizon-*-android.apk" }
+
+[launch]
+exec = { linux = "horizon-*/horizon-client", deck = "horizon-*/horizon-client", windows = "horizon-*/horizon-client.exe", macos = "horizon-*/horizon-client", android = "gg.warpzone.horizon" }
+args = []
+join = ["--warpzone-join", "{room}"]
+host = ["--warpzone-host"]
+
+[rooms]
+max_players = 16
+presets = [{ id = "world", label = "world" }]
+display = [{ key = "world", label = "World" }, { key = "version", label = "Version" }]
+
+# Horizon content mods (`.hmod`: blocks, items, recipes, textures; no code). The game loads the
+# launcher's active set itself (crates/horizon-warpzone/src/mods.rs); a room carries its hash.
+[mods]
+categories = [
+  { id = "content", label = "Content", description = "New blocks, items, recipes, loot and mobs" },
+  { id = "assets", label = "Looks and sounds", description = "Textures, models, sounds, languages" },
+]
+max_size_mb = 50
+contains_code = false
+install = "archive"
+loads_active = true
+
+# The game reads WARPZONE_DATA_MINECRAFT (the Minecraft folder with versions/26.3).
+[[data]]
+id = "minecraft"
+label = "Minecraft: Java Edition 26.3 (versions/26.3/26.3.jar)"
+description = "Your Minecraft folder (.minecraft) after playing 26.3 once in the official launcher, or a folder with versions/, libraries/ and assets/ of 26.3."
+files = ["versions/26.3/26.3.jar"]
+# Warpzone 0.3.28: what Send to my other devices copies of the Minecraft folder (not saves,
+# screenshots, mods, other versions). horizon-prepare reads the 26.3 version JSON and jar, the
+# libraries, the asset store (indexes/, objects/) and a Java runtime (official launcher: runtime/;
+# ATLauncher: configs/json/minecraft, runtimes/minecraft; portable: java/).
+copy = ["versions/26.3", "configs/json/minecraft/26.3.json", "libraries", "assets/indexes", "assets/objects", "runtime", "runtimes/minecraft", "java", "!instances"]
+downloads = false
+discs = false
+buy = [{ label = "minecraft.net", url = "https://www.minecraft.net/store/minecraft-deluxe-collection-pc" }]
+
+# The Android app cannot prepare the files itself (no Java there): `horizon-client
+# --export-android` on the PC writes Downloads/Horizon-26.3-android.zip, which the launcher finds
+# and sends to the phone as one zip; the player opens it with the app.
+[[data]]
+id = "android-files"
+label = "Game files for Android (Horizon-26.3-android.zip)"
+description = "Made on your PC with horizon-client --export-android (Downloads/Horizon-26.3-android.zip). Send it to your phone or tablet, then open it with the app."
+files = ["Horizon-26.3-android.zip", "horizon-resources.json"]
+downloads = true
+discs = false
+optional = true
+android_zip = true
+
+[features]
+# Warpzone fork: ladder, leaderboards, bot training and replays are n/a (matrix review 2026-11-09:
+# a sandbox world has no score and is not a match). resilient (0.2.23): the world never pauses for
+# a player; a controller takes over a waiting seat; a dropped room guest reconnects by itself and
+# its splitscreen players come back with it. platforms_equal (0.2.23): sound on Android, DualSense
+# rumble on macOS. spectators (0.2.23): watchers join a room's world in spectator mode through the
+# tunnel (warpzone-core 0.3.66 accept_spectator_data), never saved.
+singleplayer = true
+bots = "n/a"
+local_players = 16
+local_modes = ["split"]
+online_players = 16
+online_native = true
+archon = "n/a"
+view_toggle = "n/a"
+resilient = true
+ladder = "n/a"
+leaderboards = "n/a"
+input = ["keyboard", "mouse", "controller", "touch"]
+glyphs = true
+accounts_per_seat = true
+sync = ["settings", "saves"]
+offline = true
+coop_campaign = "n/a"
+bot_training = "n/a"
+mods = true
+warp = true
+common_settings = true
+platforms_equal = true
+achievements = true
+friends = true
+spectators = true
+replays = "n/a"
+replay_resume = "n/a"
+translations = ["en", "de", "fr", "es", "zh-Hans", "ru"]
+
+# Our own achievements (crates/horizon-warpzone/src/achievements.rs), earned per seat: most
+# when a player completes a vanilla advancement; names and descriptions are ours.
+
+[[achievements]]
+id = "workbench"
+name = { en = "Bench Mark", de = "Werkstatt eröffnet", fr = "Atelier ouvert", es = "Taller abierto", zh-Hans = "开张大吉", ru = "Мастерская открыта" }
+description = { en = "Craft a crafting table.", de = "Baue eine Werkbank.", fr = "Fabrique un établi.", es = "Fabrica una mesa de trabajo.", zh-Hans = "制作一张工作台。", ru = "Создайте верстак." }
+
+[[achievements]]
+id = "stone-age"
+name = { en = "Hard Rock", de = "Steinhart", fr = "Dur comme la pierre", es = "Duro como la piedra", zh-Hans = "坚如磐石", ru = "Твёрдая порода" }
+description = { en = "Mine stone with your new pickaxe.", de = "Baue Stein mit deiner neuen Spitzhacke ab.", fr = "Mine de la pierre avec ta nouvelle pioche.", es = "Pica piedra con tu nuevo pico.", zh-Hans = "用你的新镐挖石头。", ru = "Добудьте камень новой киркой." }
+
+[[achievements]]
+id = "iron-ingot"
+name = { en = "Into the Furnace", de = "Ab in den Ofen", fr = "Au four", es = "Al horno", zh-Hans = "入炉", ru = "В печь" }
+description = { en = "Smelt an iron ingot.", de = "Schmelze einen Eisenbarren.", fr = "Fonds un lingot de fer.", es = "Funde un lingote de hierro.", zh-Hans = "熔炼出一块铁锭。", ru = "Выплавьте железный слиток." }
+
+[[achievements]]
+id = "suited-up"
+name = { en = "Iron Clad", de = "Gut gerüstet", fr = "Bien protégé", es = "Bien protegido", zh-Hans = "全副武装", ru = "В доспехах" }
+description = { en = "Put on a piece of iron armor.", de = "Zieh ein Stück Eisenrüstung an.", fr = "Porte une pièce d'armure en fer.", es = "Ponte una pieza de armadura de hierro.", zh-Hans = "穿上一件铁盔甲。", ru = "Наденьте часть железной брони." }
+
+[[achievements]]
+id = "blue-gems"
+name = { en = "Blue Gems", de = "Blaue Steine", fr = "Pierres bleues", es = "Gemas azules", zh-Hans = "蓝色宝石", ru = "Синие камни" }
+description = { en = "Find diamonds.", de = "Finde Diamanten.", fr = "Trouve des diamants.", es = "Encuentra diamantes.", zh-Hans = "找到钻石。", ru = "Найдите алмазы." }
+
+[[achievements]]
+id = "enchanter"
+name = { en = "Spellbound", de = "Verzaubert", fr = "Ensorcelé", es = "Hechizado", zh-Hans = "魔力加身", ru = "Зачарованный" }
+description = { en = "Enchant an item at an enchanting table.", de = "Verzaubere einen Gegenstand am Zaubertisch.", fr = "Enchante un objet sur une table d'enchantement.", es = "Encanta un objeto en una mesa de encantamientos.", zh-Hans = "在附魔台附魔一件物品。", ru = "Зачаруйте предмет на столе зачарований." }
+
+[[achievements]]
+id = "nether"
+name = { en = "Through the Fire", de = "Durchs Feuer", fr = "À travers le feu", es = "A través del fuego", zh-Hans = "穿越烈焰", ru = "Сквозь огонь" }
+description = { en = "Enter the Nether.", de = "Betritt den Nether.", fr = "Entre dans le Nether.", es = "Entra en el Nether.", zh-Hans = "进入下界。", ru = "Попадите в Незер." }
+
+[[achievements]]
+id = "stronghold"
+name = { en = "Eye Follower", de = "Dem Auge nach", fr = "Suivre l'œil", es = "Tras el ojo", zh-Hans = "追随之眼", ru = "По следу ока" }
+description = { en = "Follow an eye of ender to a stronghold.", de = "Folge einem Enderauge zu einer Festung.", fr = "Suis un œil de l'Ender jusqu'à un fort.", es = "Sigue un ojo de Ender hasta una fortaleza.", zh-Hans = "跟随末影之眼找到要塞。", ru = "Пройдите за оком Края до крепости." }
+
+[[achievements]]
+id = "the-end"
+name = { en = "World's Edge", de = "Am Rand der Welt", fr = "Bout du monde", es = "Fin del mundo", zh-Hans = "世界尽头", ru = "Край света" }
+description = { en = "Enter the End.", de = "Betritt das Ende.", fr = "Entre dans l'End.", es = "Entra en el End.", zh-Hans = "进入末地。", ru = "Попадите в Край." }
+
+[[achievements]]
+id = "dragon"
+name = { en = "Dragon Down", de = "Drache besiegt", fr = "Dragon vaincu", es = "Dragón abatido", zh-Hans = "屠龙", ru = "Дракон повержен" }
+description = { en = "Defeat the ender dragon.", de = "Besiege den Enderdrachen.", fr = "Vaincs l'Ender Dragon.", es = "Derrota al dragón de Ender.", zh-Hans = "击败末影龙。", ru = "Победите Эндер-дракона." }
+
+[[achievements]]
+id = "wings"
+name = { en = "Sky Glider", de = "Himmelsgleiter", fr = "Planeur céleste", es = "Planeador celeste", zh-Hans = "凌空滑翔", ru = "Небесный планер" }
+description = { en = "Find an elytra.", de = "Finde Elytren.", fr = "Trouve des élytres.", es = "Encuentra unos élitros.", zh-Hans = "找到鞘翅。", ru = "Найдите элитры." }
+
+[[achievements]]
+id = "blaze-rod"
+name = { en = "Fire Catcher", de = "Feuerfänger", fr = "Attrape-feu", es = "Cazafuegos", zh-Hans = "捕火者", ru = "Ловец огня" }
+description = { en = "Get a blaze rod.", de = "Erbeute eine Lohenrute.", fr = "Obtiens un bâton de Blaze.", es = "Consigue una vara de blaze.", zh-Hans = "获得一根烈焰棒。", ru = "Добудьте огненный стержень." }
+
+[[achievements]]
+id = "wither"
+name = { en = "Dark Summons", de = "Dunkle Beschwörung", fr = "Sombre invocation", es = "Invocación oscura", zh-Hans = "黑暗召唤", ru = "Тёмный призыв" }
+description = { en = "Summon the wither.", de = "Beschwöre den Wither.", fr = "Invoque le Wither.", es = "Invoca al Wither.", zh-Hans = "召唤凋灵。", ru = "Призовите Иссушителя." }
+
+[[achievements]]
+id = "first-hunt"
+name = { en = "First Hunt", de = "Erste Jagd", fr = "Première chasse", es = "Primera caza", zh-Hans = "初次狩猎", ru = "Первая охота" }
+description = { en = "Defeat a hostile mob.", de = "Besiege ein feindliches Monster.", fr = "Vaincs un monstre hostile.", es = "Derrota a una criatura hostil.", zh-Hans = "击败一只敌对生物。", ru = "Победите враждебного моба." }
+
+[[achievements]]
+id = "lights-out"
+name = { en = "Lights Out", de = "Licht aus", fr = "Extinction des feux", es = "Luces fuera", zh-Hans = "熄灯", ru = "Отбой" }
+description = { en = "Sleep in a bed.", de = "Schlafe in einem Bett.", fr = "Dors dans un lit.", es = "Duerme en una cama.", zh-Hans = "在床上睡一觉。", ru = "Поспите в кровати." }
+
+[[achievements]]
+id = "fair-deal"
+name = { en = "Fair Deal", de = "Fairer Handel", fr = "Marché conclu", es = "Trato justo", zh-Hans = "公平交易", ru = "Честная сделка" }
+description = { en = "Trade with a villager.", de = "Handle mit einem Dorfbewohner.", fr = "Fais du commerce avec un villageois.", es = "Comercia con un aldeano.", zh-Hans = "与村民交易。", ru = "Поторгуйте с жителем." }
+
+[[achievements]]
+id = "green-thumb"
+name = { en = "Green Thumb", de = "Grüner Daumen", fr = "Main verte", es = "Mano verde", zh-Hans = "园艺能手", ru = "Зелёные руки" }
+description = { en = "Plant a seed.", de = "Pflanze einen Samen.", fr = "Plante une graine.", es = "Planta una semilla.", zh-Hans = "种下一颗种子。", ru = "Посадите семя." }
+
+[[achievements]]
+id = "family-farm"
+name = { en = "Family Farm", de = "Familienhof", fr = "Ferme familiale", es = "Granja familiar", zh-Hans = "家庭农场", ru = "Семейная ферма" }
+description = { en = "Breed two animals.", de = "Lass zwei Tiere sich vermehren.", fr = "Fais se reproduire deux animaux.", es = "Haz que dos animales críen.", zh-Hans = "让两只动物繁殖。", ru = "Разведите двух животных." }
+
+[[achievements]]
+id = "companion"
+name = { en = "Loyal Companion", de = "Treuer Begleiter", fr = "Compagnon fidèle", es = "Compañero fiel", zh-Hans = "忠实伙伴", ru = "Верный спутник" }
+description = { en = "Tame an animal.", de = "Zähme ein Tier.", fr = "Apprivoise un animal.", es = "Doma un animal.", zh-Hans = "驯服一只动物。", ru = "Приручите животное." }
+
+[[achievements]]
+id = "couch-coop"
+name = { en = "Couch Co-op", de = "Sofa-Koop", fr = "Coop canapé", es = "Cooperativo de sofá", zh-Hans = "沙发合作", ru = "Диванный кооп" }
+description = { en = "Play a world with another player on the same computer (splitscreen).", de = "Spiele eine Welt mit einem zweiten Spieler am selben Computer (Splitscreen).", fr = "Joue un monde avec un autre joueur sur le même ordinateur (écran partagé).", es = "Juega un mundo con otro jugador en el mismo ordenador (pantalla dividida).", zh-Hans = "与另一位玩家在同一台电脑上分屏游玩一个世界。", ru = "Играйте в одном мире с другим игроком на том же компьютере (разделённый экран)." }
+
+[[achievements]]
+id = "room-guest"
+name = { en = "Visitor", de = "Zu Besuch", fr = "En visite", es = "De visita", zh-Hans = "登门拜访", ru = "В гостях" }
+description = { en = "Join a friend's world through Warpzone.", de = "Tritt der Welt eines Freundes über Warpzone bei.", fr = "Rejoins le monde d'un ami via Warpzone.", es = "Únete al mundo de un amigo a través de Warpzone.", zh-Hans = "通过 Warpzone 加入好友的世界。", ru = "Присоединитесь к миру друга через Warpzone." }
+
+[[achievements]]
+id = "room-host"
+name = { en = "Open House", de = "Tag der offenen Tür", fr = "Portes ouvertes", es = "Puertas abiertas", zh-Hans = "敞开大门", ru = "Открытые двери" }
+description = { en = "Share your world as a Warpzone room.", de = "Teile deine Welt als Warpzone-Raum.", fr = "Partage ton monde comme salon Warpzone.", es = "Comparte tu mundo como sala de Warpzone.", zh-Hans = "将你的世界作为 Warpzone 房间分享。", ru = "Откройте свой мир как комнату Warpzone." }

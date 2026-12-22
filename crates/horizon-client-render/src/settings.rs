@@ -375,6 +375,39 @@ fn put_s(f: &mut OptionsFile, key: &str, v: &str) {
     }
 }
 impl Settings {
+    /// Warpzone fork: the defaults a phone or tablet starts with (Android). A desktop's
+    /// defaults (12 chunks, fancy, full resolution, a chunk worker on nearly every core) are
+    /// far beyond a phone's GPU and its little cores: these aim at 60 frames per second on a
+    /// mid-range phone. Every value stays the player's to change in Video Settings.
+    pub fn apply_handheld_defaults(&mut self) {
+        crate::graphics::apply_preset(crate::graphics::Preset::Performance, self);
+        self.render_distance = 6;
+        self.simulation_distance = 5;
+        // Opaque leaves: no cutout discard, which tile-based GPUs pay for per fragment.
+        self.cutout_leaves = false;
+        self.graphics_preset = "fast".into();
+        // Mipmaps cut texture bandwidth in the distance; the preset's 0 is for desktops.
+        self.mipmap_levels = 4;
+        self.chunk_fade = 0.0;
+        self.vignette = false;
+        // Blurring the world behind a menu is several full-screen passes.
+        self.menu_blur = 0;
+        self.max_fps = 60;
+        self.vsync = true;
+        let g = &mut self.horizon;
+        g.preset = crate::graphics::Preset::Custom;
+        // Phone and tablet screens have 2-4 million pixels: the world is drawn at half
+        // the size each way and scaled up; the HUD and menus stay sharp.
+        g.resolution_scale = 50;
+        g.entity_culling = crate::graphics::EntityCullingMode::Asynchronous;
+        g.particle_culling = crate::graphics::ParticleCullingMode::Asynchronous;
+        g.leaf_culling = crate::graphics::LeafCullingMode::Hollow;
+        // big.LITTLE: a worker on every core but one starves the render and server
+        // threads on the little cores; three keep loading going without stutter.
+        g.workers = 3;
+        // Mesh uploads spread over frames instead of one long frame.
+        g.upload_budget_kib = 1024;
+    }
     /// The saved preference; the active pack determines whether `Auto` enables Better Grass.
     pub fn better_grass_mode(&self) -> BetterGrassMode {
         self.better_grass
@@ -813,9 +846,12 @@ impl Settings {
     }
     pub fn save(&self, path: &Path) {
         self.describe_for_crashes();
-        if let Err(e) = fs::write(path, self.serialize()) {
+        let text = self.serialize();
+        if let Err(e) = fs::write(path, &text) {
             log::warn!("Horizon: options.txt is not saved: {e}");
         }
+        // Warpzone fork: a Warpzone account's options go to the account (other devices).
+        horizon_warpzone::options::saved(path, &text);
         if let Some(dir) = path.parent() {
             self.horizon.save(dir);
             // Written by its store below, with the other stores' own files.
@@ -1039,6 +1075,28 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Warpzone fork: the handheld profile survives a save and the next start's load.
+    #[test]
+    fn handheld_defaults_survive_saving_and_loading() {
+        let dir = std::env::temp_dir().join(format!("horizon-handheld-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("options.txt");
+        let mut s = Settings::load(&path);
+        s.apply_handheld_defaults();
+        s.save(&path);
+        let back = Settings::load(&path);
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!((back.render_distance, back.simulation_distance), (6, 5));
+        assert_eq!(back.clouds, "false");
+        assert!(!back.cutout_leaves && !back.entity_shadows);
+        assert_eq!((back.max_fps, back.menu_blur), (60, 0));
+        assert_eq!(back.horizon.resolution_scale, 50);
+        assert_eq!(back.horizon.workers, 3);
+        assert_eq!(
+            back.horizon.leaf_culling,
+            crate::graphics::LeafCullingMode::Hollow
+        );
+    }
 
     #[test]
     fn better_grass_keeps_explicit_off_distinct_from_pack_default() {

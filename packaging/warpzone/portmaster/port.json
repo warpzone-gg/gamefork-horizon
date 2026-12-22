@@ -1,0 +1,19 @@
+{
+  "version": 2,
+  "name": "horizon.zip",
+  "items": ["Horizon.sh", "horizon"],
+  "items_opt": [],
+  "attr": {
+    "title": "Horizon",
+    "porter": ["Warpzone"],
+    "desc": "Minecraft: Java Edition 26.3 rewritten in Rust: survival, creative, splitscreen with several controllers and online play through Warpzone rooms.",
+    "inst": "Needs your own Minecraft: Java Edition 26.3. On your PC run horizon-client --export-android (the Linux or Windows build) and copy Downloads/Horizon-26.3-android.zip into ports/horizon/.",
+    "genres": ["sandbox"],
+    "image": null,
+    "rtr": false,
+    "exp": true,
+    "runtime": ["weston_pkg_0.2"],
+    "reqs": ["power"],
+    "arch": ["aarch64"]
+  }
+}

@@ -114,6 +114,17 @@ impl Title {
                     button.icon = Some((icon, 15.0));
                     buttons.push(button);
                 }
+                // Warpzone fork: who plays, in the top left corner (no vanilla button there).
+                if let Some(player) = &self.warpzone_player {
+                    buttons.push(b(
+                        4.0,
+                        4.0,
+                        120.0,
+                        &crate::lang::tr("horizon.warpzone.player_button", &[player]),
+                        true,
+                        WARPZONE_PLAYER,
+                    ));
+                }
                 buttons
             }
             Mode::Select { worlds, selected } => {
@@ -526,6 +537,23 @@ impl Title {
                     )
                     .does(crate::widgets::Action::Back),
                 ]
+            }
+            // Warpzone fork: a question's buttons, in a row under its text.
+            Mode::Question { question, .. } => {
+                let y = confirm_top(h, self.message_lines.get())
+                    + 41.0
+                    + self.message_lines.get() as f32 * 9.0;
+                let n = question.buttons.len().max(1) as f32;
+                let bw = if n > 2.0 { 100.0 } else { 150.0 };
+                let x0 = (w / 2.0).floor() - (n * bw + (n - 1.0) * 4.0) / 2.0;
+                question
+                    .buttons
+                    .iter()
+                    .enumerate()
+                    .map(|(i, label)| {
+                        b(x0 + i as f32 * (bw + 4.0), y, bw, label, true, 200 + i as u8)
+                    })
+                    .collect()
             }
             Mode::Error { alert, .. } => {
                 let lines = self.message_lines.get();

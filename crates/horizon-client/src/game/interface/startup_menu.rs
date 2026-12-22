@@ -1429,6 +1429,12 @@ impl Loading {
                 .draw_overlays(batch, &gui.atlas, self.menu.cursor);
         } else if let Some(title) = &mut self.menu.title {
             title.poll_backup();
+            // Warpzone fork: the world sync's questions over the startup title too.
+            if let Some(o) = self.options.as_mut().filter(|o| !o.split_guest)
+                && let Some(n) = super::warpzone_sync::tick(title, &o.player_name())
+            {
+                o.player_name = Some(n);
+            }
             if std::mem::take(&mut title.onboarding_finished) {
                 // Options.onboardingAccessibilityFinished.
                 self.settings.file.set(
@@ -1759,10 +1765,12 @@ mod tests {
             delivered: false,
             handle: None,
             shown: false,
+            first_attempt: None,
             ui_at: None,
             title_drawn: false,
             menu: StartupMenu::default(),
             error: None,
+            background: false,
         }
     }
 

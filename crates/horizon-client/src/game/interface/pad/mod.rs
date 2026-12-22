@@ -69,6 +69,9 @@ pub(super) struct Pads {
     /// The real controllers and the DualSense's output.
     #[cfg(feature = "controllers")]
     devices: hardware::Devices,
+    /// Warpzone fork (Android): a phone's controller, from the patched winit backend's device events.
+    #[cfg(target_os = "android")]
+    android: android::AndroidPad,
     /// The virtual pad of `horizon-ctl pad`.
     injected: PadState,
     /// The virtual pad was in use at the last poll.
@@ -168,6 +171,10 @@ struct Context {
     enabled: bool,
 }
 
+/// Warpzone fork: controllers on Android arrive as winit device events (the patched Android
+/// backend, third_party/winit), not through gilrs.
+#[cfg(target_os = "android")]
+mod android;
 mod capture;
 mod guide;
 #[cfg(feature = "controllers")]
@@ -272,6 +279,9 @@ mod hardware {
         pub(in crate::game) fn uuid(&self, _: PadId) -> [u8; 16] {
             [0; 16]
         }
+        pub(in crate::game) fn connected_models(&self) -> Vec<(PadId, [u8; 16])> {
+            Vec::new()
+        }
         pub(in crate::game) fn state(&self, _: PadId) -> PadState {
             PadState::default()
         }
@@ -374,6 +384,15 @@ impl Pads {
         self.stick_sample.set(None);
     }
 
+    /// Warpzone fork: every controller but the virtual pad: gilrs' pads on the desktop, plus the
+    /// device events winit's patched Android backend hands over on a phone.
+    fn read_all(&mut self) -> PadState {
+        let hardware = self.read();
+        #[cfg(target_os = "android")]
+        let hardware = hardware.merge(&self.android.state);
+        hardware
+    }
+
     /// The active pad is a Nintendo one going by its letters.
     fn by_letter(&self, settings: &gamepad::PadSettings) -> bool {
         settings.by_letter(self.style)
@@ -444,7 +463,7 @@ impl Game<'_> {
             // held again after it.
             _ if self.scripted_run() => PadState::default(),
             Some(state) => state,
-            None => self.pad.read(),
+            None => self.pad.read_all(),
         };
         // A Nintendo pad going by its letters is read that way: its own, or the one
         // splitscreen's router feeds this player.

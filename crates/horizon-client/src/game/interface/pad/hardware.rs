@@ -742,6 +742,15 @@ impl PadRouter {
             .is_some_and(|g| g.connected_gamepad(id).is_some())
     }
 
+    /// Warpzone fork: the connected controllers in the system's order, each with its model
+    /// (`uuid`), to find the one the launcher recorded for a seat.
+    pub(in crate::game) fn connected_models(&self) -> Vec<(PadId, [u8; 16])> {
+        self.gilrs
+            .as_ref()
+            .map(|g| g.gamepads().map(|(id, pad)| (id, pad.uuid())).collect())
+            .unwrap_or_default()
+    }
+
     /// The kind of controller (its maker, model and bus; two of one model share it), to know it
     /// back when it reconnects under a new id; zero when the system doesn't say.
     pub(in crate::game) fn uuid(&self, id: PadId) -> [u8; 16] {

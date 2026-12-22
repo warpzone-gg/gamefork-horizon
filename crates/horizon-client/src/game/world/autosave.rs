@@ -120,7 +120,8 @@ impl Game<'_> {
             // observed once its file is there: the same view, in the same tick.
             let mut sealed = Vec::new();
             guests.update_all(|g| {
-                if g.placed {
+                // Warpzone fork: a room's spectator is never saved.
+                if g.placed && !horizon_warpzone::identity::is_watching(g.uuid) {
                     // Read-only fixture input, correlated with the real save receipt.
                     // Keep this identical on the untouched/fixed selector builds.
                     if std::env::var_os("HORIZON_DEV_ADVANCEMENT_SELECTOR_AUDIT").is_some() {

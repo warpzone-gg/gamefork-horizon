@@ -1,0 +1,37 @@
+--- a/src/native_activity/glue.rs
++++ b/src/native_activity/glue.rs
+@@ -948,10 +948,18 @@
+         let activity_ptr: libc::intptr_t = activity as _;
+ 
+         // Note: we drop the thread handle which will detach the thread
+-        std::thread::spawn(move || {
+-            let activity: *mut ndk_sys::ANativeActivity = activity_ptr as *mut _;
+-            rust_glue_entry(rust_glue, activity, main_looper);
+-        });
++        // Warpzone fork: the game (and the GPU driver's shader compiler, which Adreno's
++        // libllvm-glnext recurses deeply in) runs on this thread; Rust's default 2 MiB stack
++        // overflowed while compiling the pipelines on an Adreno 615 (SIGSEGV on start, 0.2.19).
+        // 160 MiB (address space; pages come as they are used): Horizon's guest stack check
+        // (horizon-guest-stack, GUEST_STACK_BYTES + HOST_HEADROOM = 136 MiB) refuses less.
++        std::thread::Builder::new()
++            .stack_size(160 << 20)
++            .spawn(move || {
++                let activity: *mut ndk_sys::ANativeActivity = activity_ptr as *mut _;
++                rust_glue_entry(rust_glue, activity, main_looper);
++            })
++            .expect("spawn android_main");
+ 
+         // Wait for thread to start.
+         let mut guard = jvm_glue.mutex.lock().unwrap();
+--- a/src/init.rs
++++ b/src/init.rs
+@@ -32,6 +32,9 @@
+ 
+     std::thread::Builder::new()
+         .name("stdio-to-logcat".to_string())
++        // Warpzone fork: an explicit size, so this first spawn doesn't fix std's default stack
++        // size before android_main sets RUST_MIN_STACK.
++        .stack_size(256 << 10)
+         .spawn(move || -> std::io::Result<()> {
+             let tag = c"RustStdoutStderr";
+             let mut reader = BufReader::new(file);

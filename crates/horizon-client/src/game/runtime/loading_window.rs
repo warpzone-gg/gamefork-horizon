@@ -452,6 +452,10 @@ pub(super) fn start_game<'a>(
         game.open_options_at(true, horizon_client::options_ui::Page::Packs);
         game.ui.options.resource_error = Some(error);
     }
+    // Warpzone fork: warp mode's menu.
+    if game.options.warp {
+        game.warp = Some(warp_menu::Warp::new(game.options.warp_ids.clone()));
+    }
     match game.options.world.clone() {
         _ if game.options.server.is_some() => {
             let (address, name) = (

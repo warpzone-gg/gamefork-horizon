@@ -12,7 +12,9 @@ log = "0.4"
 # hidapi has no iOS backend and its build script stops there, so the output's two
 # dependencies go only to the targets that have one. On iOS the crate builds without
 # output: the Link never opens.
-[target.'cfg(not(target_os = "ios"))'.dependencies]
+# Warpzone fork: also not on macOS, cross-built without the SDK (hidapi's C needs IOKit's headers);
+# there src/mac_hid.rs writes the reports over IOKit itself.
+[target.'cfg(not(any(target_os = "ios", target_os = "macos")))'.dependencies]
 # MIT; bundles the C hidapi under its BSD licence option. hidraw on Linux (libudev, as gilrs),
 # IOKit on macOS (opened shared, so gilrs keeps reading the pad), the HID API on Windows.
 hidapi = { version = "2.6.7", default-features = false, features = ["linux-static-hidraw", "macos-shared-device"] }

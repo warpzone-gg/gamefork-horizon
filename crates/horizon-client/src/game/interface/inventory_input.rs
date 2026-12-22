@@ -154,6 +154,18 @@ impl Game<'_> {
             false,
         );
         if outside {
+            // Warpzone fork (Android): no Escape in reach while a screen is open: a tap on the
+            // empty space around the window closes it as Back does. Only an empty hand, so the
+            // tap still cannot throw a carried stack.
+            #[cfg(target_os = "android")]
+            if !right
+                && self.carried.is_none()
+                && matches!(self.screen, Screen::Inventory | Screen::Creative)
+            {
+                self.inv_clicks.skip_release();
+                let _ = self.key_pressed(KeyCode::Escape, KeyCode::Escape);
+                return;
+            }
             // slotId -999: an empty hand throws nothing; a carried stack
             // starts a drag whose release drops it.
             match input {

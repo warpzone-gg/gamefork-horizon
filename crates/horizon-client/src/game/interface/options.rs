@@ -474,6 +474,13 @@ impl Game<'_> {
                         Screen::WorldOptions
                     } else if self.options_from_title {
                         Screen::Playing
+                    } else if self
+                        .warp
+                        .as_mut()
+                        .is_some_and(|w| std::mem::take(&mut w.options_return))
+                    {
+                        // Warpzone fork: Players, opened from the warp menu, closes back to it.
+                        Screen::Warp
                     } else {
                         Screen::Paused
                     };

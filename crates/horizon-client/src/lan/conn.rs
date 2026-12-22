@@ -1903,7 +1903,14 @@ fn serve_login(
                     .unwrap_or_default();
                 (owner_uuid, properties)
             }
-            None => (offline_uuid(&hello.name), Vec::new()),
+            // Warpzone fork: a Warpzone player (a seat of this machine, a room guest) plays
+            // the character of their account, not of their name (`horizon_warpzone::identity`).
+            None => {
+                let offline = offline_uuid(&hello.name);
+                let warpzone =
+                    horizon_warpzone::identity::login(c.is_memory(), address, &hello.name, offline);
+                (warpzone.map_or(offline, |p| p.uuid), Vec::new())
+            }
         },
     };
     // verifyLoginAndFinishConnectionSetup: PlayerList.canPlayerLogin, then

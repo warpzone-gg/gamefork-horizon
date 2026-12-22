@@ -1,0 +1,17 @@
+--- a/src/platform_impl/android/mod.rs	2026-11-05 06:47:08.262401067 +0000
++++ b/src/platform_impl/android/mod.rs	2026-11-05 06:47:08.263675168 +0000
+@@ -560,6 +560,14 @@
+ 
+             // run the initial loop iteration
+             self.single_iteration(None, &mut callback);
++
++            // Horizon (Warpzone fork): a screen drawn before this loop was built (the game
++            // files' import) polled the activity, so its InitWindow and Resume are gone: an
++            // existing window is the app's to create surfaces on.
++            if self.android_app.native_window().is_some() && !self.exiting() {
++                self.running = true;
++                callback(event::Event::Resumed, self.window_target());
++            }
+         }
+ 
+         // Consider the possibility that the `StartCause::Init` iteration could

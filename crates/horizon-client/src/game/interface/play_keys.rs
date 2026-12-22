@@ -47,10 +47,18 @@ impl Game<'_> {
         if self.remote.is_some() && self.remote_key(key)? {
             return Ok(false);
         }
+        // Warpzone fork: the warp menu's own keys (M, G, P, Enter; Q is held).
+        if self.screen == Screen::Warp && key != KeyCode::Escape {
+            self.warp_menu_key(key)?;
+            return Ok(false);
+        }
         match key {
             KeyCode::Escape => match self.screen {
                 Screen::EmoteWheel => self.close_emote_wheel(None),
                 Screen::Options => self.options_key(KeyCode::Escape, None)?,
+                // Warpzone fork: warp mode's menu instead of the pause menu.
+                Screen::Playing if self.in_warp_mode() => self.open_warp_menu(),
+                Screen::Warp => self.warp_menu_key(key)?,
                 Screen::Playing => {
                     if self.replay.playing() && self.captured {
                         self.capture(false);
@@ -68,6 +76,8 @@ impl Game<'_> {
                     self.set_screen(Screen::Playing);
                     self.capture(true);
                 }
+                // Warpzone fork: in warp mode the game menu (Change Mode) goes back to the warp menu.
+                Screen::Paused if self.in_warp_mode() => self.open_warp_menu(),
                 Screen::Paused | Screen::Inventory => {
                     // RecipeBookComponent.keyPressed: a narrow window's open
                     // book takes Escape to close itself, not the screen.

@@ -818,6 +818,21 @@ impl Game<'_> {
         button: Button,
         down: bool,
     ) -> Result<()> {
+        // Warpzone fork: the warp menu's buttons (Y, X, RB, held B, START).
+        if self.screen == Screen::Warp && self.warp_menu_pad(button, down)? {
+            return Ok(());
+        }
+        // Warpzone fork: in warp mode B / START on the game menu (Change Mode) go back to the warp
+        // menu, as Escape does.
+        if down
+            && self.screen == Screen::Paused
+            && self.in_warp_mode()
+            && !self.prompt_open()
+            && matches!(button, Button::East | Button::Start)
+        {
+            self.open_warp_menu();
+            return Ok(());
+        }
         if !down {
             match button {
                 Button::LeftTrigger if self.pad.menu.trigger.is_some() => {

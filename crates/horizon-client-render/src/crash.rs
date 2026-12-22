@@ -644,6 +644,18 @@ fn emergency_save_with_timeout(timeout: Duration) {
     EMERGENCY_SAVE_STATE.store(SAVE_FINISHED, Ordering::Release);
 }
 
+/// Warpzone fork: an error about the command line (an unknown option, a missing value), or a
+/// test run reaching the time limit its caller set (`--timeout-seconds`, `--frames`): neither
+/// is a fault of the game.
+fn is_usage_error(error: &str) -> bool {
+    let first = error.lines().next().unwrap_or("");
+    first.ends_with(" is not a recognized option")
+        || first.ends_with(" needs a value")
+        || first.ends_with(": unknown option")
+        || first.starts_with("missing value after ")
+        || first.starts_with("run timed out after ")
+}
+
 /// Writes the report and tells where it is; the log gets the error too.
 fn deliver(home: &Path, report: Report) -> Option<PathBuf> {
     if REPORTED.swap(true, Ordering::SeqCst) {
@@ -664,6 +676,16 @@ fn deliver(home: &Path, report: Report) -> Option<PathBuf> {
         ),
     );
     crate::logging::flush();
+    // Warpzone fork: the fault queue hears of it (fire and forget, a moment's wait at most);
+    // a mistyped command line is the player's mistake and a test's time limit its caller's, not
+    // faults.
+    if !is_usage_error(&report.error) {
+        horizon_warpzone::report::fault(
+            &format!("crash: {}", report.error.lines().next().unwrap_or("")),
+            &format!("{}\n{}", report.error, report.stack),
+            std::time::Duration::from_secs(3),
+        );
+    }
     for hook in REPORT_HOOKS
         .read()
         .unwrap_or_else(|e| e.into_inner())
@@ -1800,5 +1822,21 @@ mod tests {
         assert_eq!(seen.len(), 2);
         assert!(seen[0].contains("other test failure"), "{}", seen[0]);
         assert!(seen[1].contains("matched panic"), "{}", seen[1]);
+    }
+}
+
+#[cfg(test)]
+mod warpzone_tests {
+    // Warpzone fork: command-line mistakes and test time limits are not sent to the fault queue.
+    #[test]
+    fn usage_errors_are_not_faults() {
+        assert!(super::is_usage_error(
+            "--resources is not a recognized option"
+        ));
+        assert!(super::is_usage_error("--port needs a value"));
+        assert!(super::is_usage_error("run timed out after 280 s"));
+        assert!(!super::is_usage_error(
+            "failed to open region file r.0.0.mca"
+        ));
     }
 }

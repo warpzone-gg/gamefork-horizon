@@ -927,9 +927,89 @@ thread_local! {
     pub(crate) static JOINS_FRIENDS_IN_TEST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// Warpzone fork: `warpzone:CODE` joins a Warpzone room through its tunnel
+/// (`horizon_warpzone::tunnel`), reached on a loopback port like `friend:`.
+pub const WARPZONE: &str = horizon_warpzone::ADDRESS_PREFIX;
+
+/// A tunnelled address: the connection goes to a loopback port of ours.
+pub fn tunnelled(address: &str) -> bool {
+    address.starts_with(FRIEND) || address.starts_with(WARPZONE)
+}
+
+/// Warpzone fork: what a player typed as an address, when it is a Warpzone room's
+/// join code (6 letters and digits of Warpzone's code alphabet, no dot or port).
+/// An invite link (`https://warpzone.gg/join/ROOM#SECRET`, `warpzone://join/…`) gives
+/// `ROOM#SECRET`, the room as the tunnel joins it.
+pub fn warpzone_code(typed: &str) -> Option<String> {
+    use horizon_warpzone::tunnel::{is_room_code, normalize_code};
+    if !horizon_warpzone::enabled() {
+        return None;
+    }
+    let typed = typed.trim();
+    let typed = typed.strip_prefix(WARPZONE).unwrap_or(typed);
+    if let Some((room, secret)) = horizon_warpzone::warpzone_core::launch::parse_invite(typed) {
+        return Some(match secret {
+            Some(s) => format!("{room}#{s}"),
+            None => room,
+        });
+    }
+    let code = normalize_code(typed);
+    is_room_code(&code).then_some(code)
+}
+
+/// Warpzone fork: who sees a shared world's Warpzone room (`warpzoneVisibility` in
+/// horizon.txt, beside options.txt): unlisted unless the player chose otherwise.
+pub fn warpzone_visibility() -> horizon_warpzone::rooms::Visibility {
+    std::env::current_dir()
+        .ok()
+        .and_then(|dir| crate::ui_theme::preference(&dir, "warpzoneVisibility"))
+        .and_then(|v| horizon_warpzone::rooms::Visibility::from_key(&v))
+        .unwrap_or_default()
+}
+
+/// Warpzone fork: remember the visibility chosen on Play with Friends.
+pub fn save_warpzone_visibility(v: horizon_warpzone::rooms::Visibility) {
+    if let Ok(dir) = std::env::current_dir() {
+        crate::ui_theme::set_preference(&dir, "warpzoneVisibility", Some(v.key()));
+    }
+}
+
+/// Join a Warpzone room and open the tunnel: the loopback address to connect to.
+fn join_warpzone(target: &str, lang: &Language, send: &ingress::Producer<Event>) -> Result<(String, u16), Reason> {
+    use horizon_warpzone::tunnel::GuestStatus;
+    status(send, &tr(lang, "horizon.warpzone.joining"));
+    let player = horizon_warpzone::accounts::default_player();
+    let port = horizon_warpzone::tunnel::join_shared(
+        target,
+        player.as_deref(),
+        std::time::Duration::from_secs(45),
+        |s| match s {
+            GuestStatus::Connected { relayed: false } => {
+                status(send, &tr(lang, "horizon.warpzone.connected_direct"))
+            }
+            GuestStatus::Connected { relayed: true } => {
+                status(send, &tr(lang, "horizon.warpzone.connected_relay"))
+            }
+            // Warpzone fork: the room's mods differ from this game's (horizon_warpzone::mods).
+            GuestStatus::OtherMods(_) => {
+                status(send, &tr(lang, "horizon.warpzone.installing_mods"))
+            }
+            _ => {}
+        },
+    )
+    .map_err(|e| Reason::plain(e.to_string()))?;
+    Ok(("127.0.0.1".to_owned(), port))
+}
+
 /// An address as players and logs see it: a friend's invite code stays
 /// out of it (its secret is in there).
 pub fn shown_address(address: &str) -> String {
+    if let Some(room) = address.strip_prefix(WARPZONE) {
+        // An invite's secret stays out of it.
+        let room = room.split('#').next().unwrap_or(room);
+        let room = room.rsplit('/').next().unwrap_or(room);
+        return format!("Warpzone room {}", room.chars().take(10).collect::<String>());
+    }
     match address.strip_prefix(FRIEND) {
         Some(code) => match horizon_hooks::engine::tunnel().and_then(|r| r.nameplate(code)) {
             Some(nameplate) => format!("Friend's world ({nameplate}-****)"),
@@ -1271,6 +1351,10 @@ fn run(
     } else {
         let (host, port, token) = match address.strip_prefix(FRIEND) {
             Some(code) => join_friend(code, lang, send)?,
+            None if address.starts_with(WARPZONE) => {
+                let (host, port) = join_warpzone(&address[WARPZONE.len()..], lang, send)?;
+                (host, port, Vec::new())
+            }
             None => {
                 let target = if lan {
                     lan_target(address)
@@ -1302,7 +1386,7 @@ fn run(
             }
         };
         let (mut c, host, port) =
-            connect_tcp(&host, port, address.starts_with(FRIEND), READ_TIMEOUT)
+            connect_tcp(&host, port, tunnelled(address), READ_TIMEOUT)
                 .map_err(|e| connect_failed(&e, lang))?;
         // The tunnel's port takes only the client that sends its token first.
         if !token.is_empty() {
@@ -1310,7 +1394,7 @@ fn run(
                 .write_raw(&token)
                 .map_err(|e| Reason::plain(e.to_string()))?;
         }
-        if !address.starts_with(FRIEND)
+        if !tunnelled(address)
             && let Some(version) = older_server(address)
         {
             log::info!("Joining {address} as a {} server", version.name());

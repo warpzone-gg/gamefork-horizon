@@ -1,92 +1,124 @@
+<p align="center"><sub>Forked from <a href="https://github.com/horizon-rust/horizon"><b>Horizon</b></a> by the Horizon Team and its contributors; all credit for the base goes to them.</sub></p>
+
+<h1 align="center">Horizon for Warpzone</h1>
+
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/media/readme/title-dark.png">
-    <img src="docs/media/readme/title-light.png" alt="Horizon" width="320">
-  </picture>
+  <b>Minecraft: Java Edition 26.3 rewritten in Rust, with splitscreen for up to 16 players and online play through <a href="https://warpzone.gg">warpzone.gg</a>.</b>
 </p>
 
 <p align="center">
-  <b>Minecraft 26.3, rewritten from scratch in Rust.</b><br>
-  Play on existing worlds and servers.
+  <a href="https://github.com/warpzone-gg/gamefork-horizon/releases/latest"><b>Download</b></a> ·
+  <a href="https://warpzone.gg"><b>warpzone.gg</b></a> ·
+  <a href="#build-it-yourself"><b>Build</b></a> ·
+  <a href="https://github.com/horizon-rust/horizon"><b>Upstream Horizon</b></a>
 </p>
 
 <p align="center">
-  <a href="https://playhorizon.dev/download"><img src="docs/media/readme/download-button.png" alt="Download the Horizon launcher for Windows, macOS and Linux" width="400"></a><br>
-  <sub>You need your own copy of Minecraft: Java Edition. Download Horizon only from playhorizon.dev or this repository's <a href="https://github.com/horizon-rust/horizon/releases">Releases</a>. Other sources are not Horizon. See <a href="docs/security.md#official-download-sources">official download sources</a>.</sub>
+  <img src="packaging/warpzone/screenshots/splitscreen.jpg" alt="Four players in splitscreen on one screen, standing around a crafting table, a furnace and a chest at the edge of a spruce forest by the sea" width="100%">
 </p>
+
+> **This repository is AI-led.** It is written and maintained by AI agents, sent by a human. It
+> builds features on top of the upstream [Horizon](https://github.com/horizon-rust/horizon)
+> project and runs through [warpzone.gg](https://warpzone.gg), where its releases are published
+> and its online rooms live.
+
+## What this fork adds
+
+- **Splitscreen, on by default.** Press a button on another controller in a world and that
+  player joins in a view of their own: up to 16 on one screen, each with their own inventory,
+  hotbar and settings.
+- **Warpzone accounts.** Every player, the splitscreen ones included, plays as their own
+  Warpzone account. Worlds, options and controls follow the account to every device.
+- **Online through Warpzone rooms.** Game Menu → Play with Friends → Start Sharing opens your
+  world as a Warpzone room. Friends join with a 6-letter code (Multiplayer → Direct Connection)
+  or straight from the Warpzone launcher; their own splitscreen players can come along.
+  Connections go direct when they can and through Warpzone's relay when they can't. People can
+  watch a world as spectators, too.
+- **No separate launcher.** The game finds your Minecraft folder itself and prepares its files
+  from your copy on the first start (a minute or two), with a progress screen.
+- **Warp mode, achievements, mods.** The Warpzone launcher's warp mode, Warpzone achievements per
+  player, and content mods (blocks, items, recipes, textures) from the Warpzone mod archive,
+  which everybody in a shared world gets automatically.
+- **More platforms.** Android (phones and tablets with arm64, touch controls) and PortMaster
+  handhelds (aarch64 Linux), besides Linux, Windows and macOS.
+
+Everything else is Horizon: the same worlds, rules and terrain as Minecraft 26.3, checked against
+the Java game. Set `HORIZON_WARPZONE=0` to turn the Warpzone parts off and get upstream's
+behaviour.
 
 <p align="center">
-  <a href="https://playhorizon.dev/docs/install"><b>Install guide</b></a> ·
-  <a href="https://playhorizon.dev/docs/"><b>Docs</b></a> ·
-  <a href="https://playhorizon.dev/mods"><b>Mods</b></a> ·
-  <a href="https://discord.gg/playhorizon"><b>Discord</b></a>
+  <img src="packaging/warpzone/screenshots/world.jpg" alt="A spruce forest on a hillside running down to a sandy beach and the sea, seen from above" width="100%">
 </p>
 
-<p align="center">
-  <img src="docs/media/readme/hero-lookout.webp" alt="A player's view from a wooden lookout over a village: a friend in diamond armour sneaks at the edge while a creeper flashes white behind her, another friend rides a horse between the houses below, and forest, snowy peaks and the sea run to the horizon" width="100%">
-</p>
+## Play it
 
-<p align="center">
-  <img src="docs/media/readme/signs.webp" alt="Three wooden signs: 3.5x faster start than modded Java, 38 percent more FPS than Java with Sodium, and a mod API to port your mods to Rust" width="100%">
-</p>
+You need **your own copy of Minecraft: Java Edition 26.3**, played once in the official launcher.
+Nothing of Minecraft is in this repository or its releases.
 
-<p align="center">
-  <sub>*Against Java Edition with Sodium, Lithium, FerriteCore and ImmediatelyFast on a Ryzen 7 9800X3D with an RTX 5080. More computers on the <a href="https://playhorizon.dev/benchmarks">benchmarks page</a>.</sub>
-</p>
+**With the Warpzone launcher (easiest):** get it from [warpzone.gg](https://warpzone.gg), find
+Horizon in its game list and install. The launcher keeps the game up to date, points it at your
+Minecraft folder and starts rooms with your friends.
 
-<h2 align="center">What you get</h2>
+**From the releases:** download your platform's archive from the
+[latest release](https://github.com/warpzone-gg/gamefork-horizon/releases/latest), unpack it and
+start `horizon-client` (`horizon-client.exe` on Windows). If your Minecraft folder is not in the
+usual place, start it with `HORIZON_MINECRAFT_DIR=<folder>`.
 
-- **Vanilla Minecraft:** survival, creative and hardcore in every dimension, with the same terrain, mobs, villagers and redstone. Your saves open as they are.
-- **Multiplayer:** play on vanilla and Horizon servers or over LAN, or share your world with friends by invite code. You can [host a server](https://playhorizon.dev/docs/hosting) too.
-- **Mods:** Horizon's own mod system, with mods like zoom and a minimap, and shader packs. Browse the [catalogue](https://playhorizon.dev/mods) or [make a mod](https://playhorizon.dev/docs/make-a-mod).
-- **Beyond vanilla:** terrain up to 1,024 chunks away, HDR, controller support, graphics presets and dynamic lights.
-- **Dedicated server:** Server software for high performance, low memory usage, and near instant startup. See [the server benchmark](docs/performance/server-benchmarks.md).
+| Platform | File |
+|---|---|
+| Linux x86_64, Steam Deck | `horizon-<version>-linux-x86_64.tar.gz` |
+| Windows x86_64 | `horizon-<version>-windows-x86_64.zip` |
+| macOS (Apple Silicon and Intel) | `horizon-<version>-macos-universal.tar.gz` |
+| Android (arm64) | `horizon-<version>-android.apk` |
+| PortMaster handhelds (aarch64) | `horizon-<version>-portmaster.zip` |
 
-<h2 align="center">What you need</h2>
+**macOS, first start:** the programs are signed ad hoc, not notarized (there is no Apple
+developer account behind this project), so macOS refuses them at first. Unpack the archive,
+then either right-click `horizon-client` → Open → Open, or run
+`xattr -dr com.apple.quarantine <the unpacked folder>` once in Terminal.
 
-- **Your own copy of Minecraft: Java Edition.** Horizon ships no Minecraft files. It builds them from the game you bought, so install version 26.3 and start it once.
-- **Windows, macOS or Linux:** Windows on x64 or ARM64, macOS 12 or later, Linux on x86-64.
+**Android:** the app cannot prepare the game files itself. On your PC, after the game has
+started there once, run `horizon-client --export-android`; it writes
+`Horizon-26.3-android.zip` into your Downloads folder. Bring that to the phone (the Warpzone
+launcher's "Send to my other devices", a cable or a cloud folder) and open it with the app.
 
-<h2 align="center">Made by the Horizon Team</h2>
+**PortMaster:** see [packaging/warpzone/portmaster/README.md](packaging/warpzone/portmaster/README.md).
 
-<table align="center">
-  <tr>
-    <td align="center" width="140"><a href="https://github.com/kacpherek"><img src="https://github.com/kacpherek.png?size=160" width="80" alt="Kacper"><br><b>Kacper</b></a></td>
-    <td align="center" width="140"><a href="https://github.com/Online5277"><img src="https://github.com/Online5277.png?size=160" width="80" alt="Cosmic"><br><b>Cosmic</b></a></td>
-    <td align="center" width="140"><a href="https://github.com/levzzz5154"><img src="https://github.com/levzzz5154.png?size=160" width="80" alt="levzzz"><br><b>levzzz</b></a></td>
-    <td align="center" width="140"><a href="https://github.com/rdbtCVS"><img src="https://github.com/rdbtCVS.png?size=160" width="80" alt="rdbt"><br><b>rdbt</b></a></td>
-    <td align="center" width="140"><a href="https://github.com/dezer-x"><img src="https://github.com/dezer-x.png?size=160" width="80" alt="Anthony S"><br><b>Anthony S</b></a></td>
-    <td align="center" width="140"><a href="https://github.com/NikitaMGrimm"><img src="https://github.com/NikitaMGrimm.png?size=160" width="80" alt="Nikita"><br><b>Nikita</b></a></td>
-    <td align="center" width="140"><a href="https://github.com/ludovic111"><img src="https://github.com/ludovic111.png?size=160" width="80" alt="Ludovic Marie"><br><b>Ludovic Marie</b></a><br><sub>Founder</sub></td>
-  </tr>
-</table>
+## Build it yourself
 
-<p align="center">
-  <sub>and everyone who has contributed</sub><br><br>
-  <a href="https://github.com/horizon-rust/horizon/graphs/contributors">Everyone who has contributed to Horizon</a>
-</p>
+The same as [upstream's build guide](https://github.com/horizon-rust/horizon/blob/main/docs/native-client.md#run-from-a-checkout),
+plus the Warpzone SDK beside the checkout:
 
-<p align="center">
-  <sub>Sponsored by</sub><br><br>
-  <a href="https://blacksmith.sh"><img src="docs/media/readme/blacksmith.png" alt="CI powered by Blacksmith" width="280" align="middle"></a>
-  &nbsp;&nbsp;&nbsp;&nbsp;
-  <a href="https://coderabbit.link/horizon">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="docs/media/readme/coderabbit-dark.png">
-      <source media="(prefers-color-scheme: light)" srcset="docs/media/readme/coderabbit-light.png">
-      <img src="docs/media/readme/coderabbit-light.png" alt="Code reviews by CodeRabbit" width="260" align="middle">
-    </picture>
-  </a>
-</p>
+```sh
+git clone https://github.com/warpzone-gg/gamefork-horizon && cd gamefork-horizon
+# warpzone-core, at the version this fork is built with
+git clone --depth 1 -b "v$(cat packaging/warpzone/warpzone-version)" https://github.com/warpzone-gg/warpzone ext/warpzone
+# Linux needs: libasound2-dev libudev-dev
+cargo build --release -p horizon-game -p horizon-client-lib --bins -p horizon-prepare -p horizon-server
+target/release/horizon-client
+```
 
-<p align="center">
-  <a href="docs/native-client.md#run-from-a-checkout"><b>Build guide</b></a> ·
-  <a href="docs/README.md"><b>Developer docs</b></a> ·
-  <a href="CONTRIBUTING.md"><b>Contributing</b></a> ·
-  <a href="GOVERNANCE.md"><b>Governance</b></a> ·
-  <a href="https://opencollective.com/horizonrust"><b>Sponsor</b></a>
-</p>
+Releases are built by [.github/workflows/warpzone-release.yml](.github/workflows/warpzone-release.yml) for every
+platform above when a `v*` tag is pushed; the Android APK is built with
+[packaging/warpzone/android/build.sh](packaging/warpzone/android/build.sh). Changes this fork
+makes to Horizon's own files are marked with `Warpzone fork` comments.
 
-<sub>Horizon is released under the [GNU LGPL, version 3 or later](LICENSE), for the project's original work. Code merged before the move from MIT stays available under the [MIT licence](LICENSES/MIT.txt). Dependencies keep their own licences, see the [notices](THIRD_PARTY_NOTICES.md). Founded by [Ludovic Marie](https://lu4ovic.com) and built by the Horizon Team and [its contributors](https://github.com/horizon-rust/horizon/graphs/contributors) (GitLab period: [credits](docs/gitlab-period-credits.md)). You can support it on [Open Collective](https://opencollective.com/horizonrust) (fiscally hosted by [Open Source Collective](https://opencollective.com/opensource)), where every income and expense is public.</sub>
+## Issues and contributions
 
-<sub>NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT. Minecraft is a trademark of Mojang Synergies AB; its code and assets belong to Mojang and Microsoft under the [Minecraft EULA](https://www.minecraft.net/en-us/eula).</sub>
+Problems with this fork (Warpzone accounts, rooms, splitscreen, Android, the releases here) belong
+in [this repository's issues](https://github.com/warpzone-gg/gamefork-horizon/issues). Please
+don't report them to the Horizon project: its maintainers have nothing to do with this fork.
+
+## Licence and disclaimers
+
+- Horizon is released under the [GNU LGPL, version 3 or later](LICENSE); code from before its
+  move from MIT stays available under the [MIT licence](LICENSES/MIT.txt). This fork's changes
+  are under the same licence. Dependencies keep their own licences
+  ([notices](THIRD_PARTY_NOTICES.md)).
+- **Not affiliated with or endorsed by the Horizon project or its maintainers.** This is an
+  independent fork.
+- **NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.**
+  Minecraft is a trademark of Mojang Synergies AB; its code and assets belong to Mojang and
+  Microsoft under the [Minecraft EULA](https://www.minecraft.net/en-us/eula). You need a
+  lawfully owned copy of Minecraft: Java Edition to play.
+- Contact: [legal@warpzone.gg](mailto:legal@warpzone.gg).

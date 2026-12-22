@@ -39,6 +39,15 @@ pub struct FriendsView {
     pub notice: Option<String>,
     /// The code was just copied.
     pub copied: bool,
+    /// Warpzone fork: the room's visibility as the button reads ("Visible to: Friends");
+    /// `None` without Warpzone. Chosen before sharing, shown while sharing.
+    pub visibility: Option<String>,
+    /// Warpzone fork: the room has an invite link to copy.
+    pub invite: bool,
+    /// Warpzone fork: the invite link was just copied.
+    pub invite_copied: bool,
+    /// Warpzone fork: P1's Warpzone friends who are online, and what they play.
+    pub friends_online: Option<String>,
 }
 
 /// A button's action.
@@ -50,6 +59,10 @@ pub enum Action {
     /// Open the troubleshooting page.
     Help,
     Done,
+    /// Warpzone fork: the next room visibility (before sharing).
+    Visibility,
+    /// Warpzone fork: copy the room's invite link.
+    CopyInvite,
 }
 
 fn grey() -> u32 {
@@ -126,7 +139,32 @@ fn layout(
             action: Action::Stop,
             active: true,
         });
-        y += 30.0;
+        y += 24.0;
+        // Warpzone fork: the invite link, and who sees the room listed (fixed while it is open).
+        if let Some(visibility) = &view.visibility {
+            buttons.push(Button {
+                x: cx - 154.0,
+                y,
+                w: 150.0,
+                label: if view.invite_copied {
+                    tr("horizon.friends.copied", "Copied")
+                } else {
+                    tr("horizon.warpzone.copy_invite", "Copy Invite Link")
+                },
+                action: Action::CopyInvite,
+                active: view.invite,
+            });
+            buttons.push(Button {
+                x: cx + 4.0,
+                y,
+                w: 150.0,
+                label: visibility.clone(),
+                action: Action::Visibility,
+                active: false,
+            });
+            y += 24.0;
+        }
+        y += 6.0;
         if view.code.is_some() {
             // Who can join: grey when friends anywhere can, white (it asks
             // for something) when only the LAN and VPNs can.
@@ -147,23 +185,30 @@ fn layout(
         if let Some(notice) = &view.notice {
             add(&mut lines, notice, WHITE, &mut y);
         }
-        // Where friends paste the code, while it fits above the footer.
+        // Where friends paste the code, while it fits above the footer (Warpzone fork: a
+        // Warpzone room's status already says where).
         let hint = hint();
-        if y + 10.0 * wrap(&hint, width, atlas).len() as f32 <= h - 33.0 {
+        if view.visibility.is_none() && y + 10.0 * wrap(&hint, width, atlas).len() as f32 <= h - 33.0 {
             add(&mut lines, &hint, grey(), &mut y);
         }
     } else {
-        add(
-            &mut lines,
-            &tr(
+        // Warpzone fork: a Warpzone room, with the visibility it will get.
+        let intro = if view.visibility.is_some() {
+            tr(
+                "horizon.warpzone.share_intro",
+                "Share this world as a Warpzone room: friends join with its code or invite link. A Friends or Public room is also listed in their Multiplayer screen.",
+            )
+        } else {
+            tr(
                 "horizon.friends.share_intro",
                 "Share this world behind an invite code: it opens to LAN, and friends on the internet join with the code. No server of ours is involved.",
-            ),
-            WHITE,
-            &mut y,
-        );
+            )
+        };
+        add(&mut lines, &intro, WHITE, &mut y);
         y += 4.0;
-        add(&mut lines, &hint(), grey(), &mut y);
+        if view.visibility.is_none() {
+            add(&mut lines, &hint(), grey(), &mut y);
+        }
         buttons.push(Button {
             x: cx - 100.0,
             y: y + 8.0,
@@ -172,6 +217,24 @@ fn layout(
             action: Action::Share,
             active: view.shown,
         });
+        if let Some(visibility) = &view.visibility {
+            buttons.push(Button {
+                x: cx - 100.0,
+                y: y + 32.0,
+                w: 200.0,
+                label: visibility.clone(),
+                action: Action::Visibility,
+                active: view.shown,
+            });
+        }
+    }
+    // Warpzone fork: which Warpzone friends are online, while it fits above the footer.
+    if let Some(online) = &view.friends_online {
+        let y0 = buttons.iter().map(|b| b.y + 26.0).fold(y, f32::max);
+        let mut y = y0.max(lines.last().map_or(y0, |l| l.2 + 14.0));
+        if y + 10.0 * wrap(online, width, atlas).len() as f32 <= h - 33.0 {
+            add(&mut lines, online, grey(), &mut y);
+        }
     }
     // HeaderAndFooterLayout's footer: Done, beside Troubleshooting when
     // friends on the internet can't reach the host.
@@ -333,6 +396,43 @@ mod tests {
                 Some(action)
             );
         }
+    }
+
+    /// Warpzone fork: visibility is chosen before sharing; the invite link is copied after.
+    #[test]
+    fn warpzone_visibility_then_invite_link() {
+        let atlas = atlas();
+        let size = (427.0, 240.0);
+        let idle = FriendsView {
+            shown: true,
+            visibility: Some("Visible to: Nobody".into()),
+            ..FriendsView::default()
+        };
+        let (_, buttons) = layout(&atlas, size, &idle);
+        let vis = buttons.iter().find(|b| b.action == Action::Visibility).unwrap();
+        assert_eq!(
+            click(&atlas, size, (vis.x + 1.0, vis.y + 1.0), &idle),
+            Some(Action::Visibility)
+        );
+        let sharing = FriendsView {
+            sharing: true,
+            code: Some("ABCDEF".into()),
+            status: "Friends join with this code: Multiplayer, Direct Connection, or Join in the Warpzone launcher. Warpzone connects you directly, or through its relay.".into(),
+            reachable: true,
+            guests: vec!["Sunny".into()],
+            invite: true,
+            ..idle
+        };
+        let (lines, buttons) = layout(&atlas, size, &sharing);
+        assert!(lines.iter().all(|(_, _, y)| y + 9.0 <= size.1 - 27.0));
+        let invite = buttons.iter().find(|b| b.action == Action::CopyInvite).unwrap();
+        assert_eq!(
+            click(&atlas, size, (invite.x + 1.0, invite.y + 1.0), &sharing),
+            Some(Action::CopyInvite)
+        );
+        // The open room's visibility is shown, not changed.
+        let vis = buttons.iter().find(|b| b.action == Action::Visibility).unwrap();
+        assert_eq!(click(&atlas, size, (vis.x + 1.0, vis.y + 1.0), &sharing), None);
     }
 
     #[test]

@@ -1327,6 +1327,9 @@ const COMPACT_BUDGET: u64 = 32 << 20;
 /// `Renderer::remove_columns` filters each store once rather than looking up every
 /// section key from this many keys, or from as many as there are resident sections.
 const BULK_REMOVAL_KEYS: usize = 256;
+/// Warpzone fork: frames drawn to the window by every renderer of this process (the
+/// Android start watchdog notices a window that stopped showing anything).
+pub static FRAMES_DRAWN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 const SHRINK_SETTLE: std::time::Duration = std::time::Duration::from_secs(1);
 const SHRINK_RETRY: std::time::Duration = std::time::Duration::from_secs(5);
 /// Not before then may a large translucent page start to shrink.
@@ -2331,6 +2334,9 @@ pub struct Renderer {
     /// panics when such a surface is acquired from (it never had one that
     /// worked), so frames configure it again first and skip until it takes.
     surface_unconfigured: bool,
+    /// Warpzone fork: when making the window's surface last failed (`recreate_surface`);
+    /// `draw_frame` tries again.
+    surface_retry: Option<Instant>,
     /// The last frame's statistics, all of one frame (`show_stats`): its sections drawn
     /// (F3's `C:`, the world icon's check), section draws (face ranges and translucent
     /// sections) and the draw calls the backend issued for them. A CPU frame's are its own;
@@ -5594,6 +5600,7 @@ impl Renderer {
             refusal: None,
             acquire_validation_failures: 0,
             surface_unconfigured: false,
+            surface_retry: None,
             drawn_sections: 0,
             section_draws: 0,
             section_draw_calls: 0,
@@ -5926,6 +5933,18 @@ impl Renderer {
             .unwrap_or_else(std::sync::PoisonError::into_inner) =
             self.surface.take().and_then(|s| Arc::try_unwrap(s).ok());
     }
+    /// Warpzone fork (Android): the window's surface went away (the app went to the
+    /// background); [`Self::recreate_surface`] makes a new one when it comes back.
+    pub fn drop_surface(&mut self) {
+        self.frame_gen.stop();
+        self.queue.wait();
+        self.surface = None;
+        self.surface_retry = None;
+        *self
+            .spare_surface
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    }
     /// Reattach a window after surface loss or a failed renderer replacement.
     pub fn recreate_surface(&mut self) -> Result<()> {
         self.queue.wait();
@@ -5945,8 +5964,16 @@ impl Renderer {
         self.surface = None;
         let surface = match spare {
             Some(surface) => surface,
-            None => self.instance.create_surface(self.window.clone())?,
+            None => match self.instance.create_surface(self.window.clone()) {
+                Ok(surface) => surface,
+                Err(e) => {
+                    // Warpzone fork: tried again by the next frames (`draw_frame`).
+                    self.surface_retry = Some(Instant::now());
+                    return Err(e.into());
+                }
+            },
         };
+        self.surface_retry = None;
         let configured = Self::configure(
             &self.device,
             &surface,
@@ -8918,6 +8945,9 @@ impl Renderer {
             Some(size) => self.draw_scaled_frame(frame, size),
             None => self.draw_frame(frame, None, self.output),
         };
+        if matches!(rendered, Ok(true)) {
+            FRAMES_DRAWN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
         // As `render` answers the game below: a scaled screenshot's frame never reached the window.
         let refusal = self.refusal.take();
         self.not_drawn = NotDrawn::settle(self.not_drawn, refusal, &rendered, scaled.is_some());
@@ -9123,7 +9153,22 @@ impl Renderer {
         if let Some(mesh_terrain) = &mut self.mesh_terrain {
             mesh_terrain.store.trim(|page| self.arena.has_page(page));
         }
-        if self.suspended {
+        // Warpzone fork (Android): a surface that could not be made when the app came back
+        // (or after a lost one) is tried again twice a second; it stayed black for good.
+        if !self.suspended
+            && self.surface.is_none()
+            && self.offscreen.is_none()
+            && self
+                .surface_retry
+                .is_some_and(|at| at.elapsed() >= std::time::Duration::from_millis(500))
+            && let Err(e) = self.recreate_surface()
+        {
+            log::warn!("Horizon renderer: still no window surface ({e})");
+        }
+        // Warpzone fork (Android): between `drop_surface` (the app went to the background) and
+        // the surface coming back there is nothing to draw into; skip the frame, as a
+        // minimized window does, instead of failing with "no offscreen target".
+        if self.suspended || (self.surface.is_none() && self.offscreen.is_none()) {
             return self.refuse(NotDrawn::Suspended);
         }
         // A window frame without the room for a target it draws into is skipped before it takes

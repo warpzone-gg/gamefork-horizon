@@ -537,7 +537,9 @@ fn debug_options_interrupts(screen: Screen, playing_overlay: bool) -> bool {
         | Screen::ConfirmLink
         | Screen::DialogWarning
         | Screen::DemoIntro
-        | Screen::Mod => true,
+        | Screen::Mod
+        // Warpzone fork: warp mode's menu yields as the pause menu does.
+        | Screen::Warp => true,
         Screen::Chat
         | Screen::Options
         | Screen::WorldOptions

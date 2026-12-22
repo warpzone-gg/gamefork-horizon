@@ -5,6 +5,9 @@
 extern crate self as horizon_client;
 pub use horizon_client_lib::carrier_store;
 pub use horizon_client_lib::*;
+/// Warpzone fork: the Android activity this process runs in (`crates/horizon-android`).
+#[cfg(target_os = "android")]
+pub mod android;
 #[doc(hidden)]
 pub mod entry;
 

@@ -130,6 +130,14 @@ impl Game<'_> {
                 horizon_client::lan::playerdata::uuid_ints(new),
             );
         }
+        // Warpzone fork: and the guests' (`lan_guest_joined`).
+        for &(old, new) in &self.warpzone_migrations {
+            entity_nbt::migrate_player_uuid(
+                &mut tag,
+                horizon_client::lan::playerdata::uuid_ints(old),
+                horizon_client::lan::playerdata::uuid_ints(new),
+            );
+        }
         // PersistentEntitySectionManager.addEntity's `loaded`.
         let from_disk = !take_fresh(&mut tag);
         // An End gateway's traveller never left the level: nothing joins.

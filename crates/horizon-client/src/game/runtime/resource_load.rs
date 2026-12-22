@@ -668,10 +668,14 @@ pub(super) fn load_resources(
             (Err(e), _) if can_rollback => e.to_string(),
             (_, Ok(Err(e))) if can_rollback => e,
             (_, Ok(Err(e))) => {
-                return Err(format!(
-                    "{e}\nPrepare resources with the launcher, or: horizon-prepare --prepare"
-                )
-                .into());
+                // Warpzone fork: Android has no launcher or horizon-prepare; its files come
+                // as a zip from the PC.
+                let hint = if cfg!(target_os = "android") {
+                    "Import the game files again: on your PC, horizon-client --export-android"
+                } else {
+                    "Prepare resources with the launcher, or: horizon-prepare --prepare"
+                };
+                return Err(format!("{e} ({})\n{hint}", root.display()).into());
             }
             (_, Err(e)) => return Err(e.into()),
             (Err(e), Ok(Ok(_))) => return Err(e),

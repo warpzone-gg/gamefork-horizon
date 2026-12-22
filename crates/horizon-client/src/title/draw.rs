@@ -649,6 +649,22 @@ impl Title {
                     );
                 }
             }
+            // Warpzone fork: a question of the Warpzone world sync.
+            Mode::Question { question, .. } => {
+                crate::ui::menu_background(batch, atlas, 0.0, 0.0, w, h, false);
+                phases(crate::screen_draw::RenderPhase::Background, batch);
+                let lines: Vec<String> = question
+                    .message
+                    .split('\n')
+                    .flat_map(|line| wrapped(atlas, line, w - 50.0))
+                    .collect();
+                self.message_lines.set(lines.len());
+                let top = confirm_top(h, lines.len());
+                centered(atlas, batch, &question.title, top, u32::MAX);
+                for (i, line) in lines.iter().enumerate() {
+                    centered(atlas, batch, line, top + 17.0 + i as f32 * 9.0, u32::MAX);
+                }
+            }
             Mode::Error { message, alert, .. } => {
                 crate::ui::menu_background(batch, atlas, 0.0, 0.0, w, h, false);
                 phases(crate::screen_draw::RenderPhase::Background, batch);

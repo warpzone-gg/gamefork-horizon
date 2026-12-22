@@ -407,6 +407,8 @@ impl Game<'_> {
             | Screen::ConfirmLink
             | Screen::DialogWarning
             | Screen::DemoIntro
+            // Warpzone fork: warp mode's menu.
+            | Screen::Warp
             | Screen::Studio => {}
         }
         if self.screen == Screen::Playing {

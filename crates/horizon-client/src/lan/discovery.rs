@@ -191,6 +191,8 @@ struct ScanInner {
     stop: Arc<AtomicBool>,
     /// How many games `take_found` has handed out.
     taken: Mutex<usize>,
+    /// Warpzone fork: open Warpzone rooms join the list as worlds at `warpzone:ROOM`.
+    _rooms: Option<horizon_warpzone::rooms::Browser>,
 }
 impl Drop for ScanInner {
     fn drop(&mut self) {
@@ -212,11 +214,27 @@ impl Scanner {
                 .name("horizon-lan-scan".into())
                 .spawn(move || listen(socket, games, stop));
         }
+        // Not in unit tests: they never reach a server.
+        let rooms = (horizon_warpzone::enabled() && !cfg!(test))
+            .then(|| {
+                let games = games.clone();
+                let mut shown = Vec::new();
+                horizon_warpzone::rooms::Browser::start(
+                    horizon_warpzone::accounts::default_player(),
+                    move |fresh| {
+                        horizon_warpzone::rooms::merge(&mut shown, fresh);
+                        add_rooms(&mut games.lock().unwrap(), &shown);
+                    },
+                )
+                .ok()
+            })
+            .flatten();
         Self {
             inner: Arc::new(ScanInner {
                 games,
                 stop,
                 taken: Mutex::new(0),
+                _rooms: rooms,
             }),
         }
     }
@@ -227,6 +245,7 @@ impl Scanner {
                 games: Arc::new(Mutex::new(games)),
                 stop: Arc::new(AtomicBool::new(false)),
                 taken: Mutex::new(0),
+                _rooms: None,
             }),
         }
     }
@@ -245,6 +264,47 @@ impl Scanner {
         found
     }
 }
+/// Warpzone fork: a Warpzone room's row; the header names it a Warpzone world.
+pub fn is_warpzone(game: &LanGame) -> bool {
+    game.address.starts_with(horizon_warpzone::ADDRESS_PREFIX)
+}
+
+/// Warpzone fork (0.2.23): the row that watches a Warpzone room as a spectator.
+pub fn is_watch(game: &LanGame) -> bool {
+    game.address
+        .strip_prefix(horizon_warpzone::ADDRESS_PREFIX)
+        .is_some_and(|a| a.starts_with(horizon_warpzone::tunnel::WATCH))
+}
+
+/// Warpzone fork: the browser's rooms as list rows: a room already shown is updated in its
+/// place (its player count), a new one is added at the end.
+fn add_rooms(games: &mut Vec<LanGame>, rooms: &[horizon_warpzone::rooms::Room]) {
+    for room in rooms {
+        let play = LanGame {
+            motd: room.summary(),
+            address: format!("{}{}", horizon_warpzone::ADDRESS_PREFIX, room.id),
+            join: None,
+        };
+        // A room spectators may watch gets a second row that joins as one.
+        let watch = room.watchable.then(|| LanGame {
+            motd: room.summary(),
+            address: format!(
+                "{}{}{}",
+                horizon_warpzone::ADDRESS_PREFIX,
+                horizon_warpzone::tunnel::WATCH,
+                room.id
+            ),
+            join: None,
+        });
+        for game in std::iter::once(play).chain(watch) {
+            match games.iter_mut().find(|g| g.address == game.address) {
+                Some(g) => *g = game,
+                None => games.push(game),
+            }
+        }
+    }
+}
+
 fn bind_listener() -> io::Result<UdpSocket> {
     let socket = UdpSocket::bind(("0.0.0.0", PORT))?;
     socket.join_multicast_v4(&GROUP, &Ipv4Addr::UNSPECIFIED)?;
@@ -266,6 +326,35 @@ fn listen(socket: UdpSocket, games: Games, stop: Arc<AtomicBool>) {
 mod tests {
     use super::*;
 
+    /// Warpzone fork: a room keeps its row when its player count changes.
+    #[test]
+    fn warpzone_rooms_become_rows_once() {
+        use horizon_warpzone::rooms::Room;
+        let room = |players| Room {
+            id: "k3x9q2m7ab".into(),
+            world: "Island".into(),
+            host: "Alex".into(),
+            players,
+            max_players: 16,
+            friends_only: false,
+            version: String::new(),
+            watchable: true,
+        };
+        let mut games = vec![LanGame {
+            motd: "A".into(),
+            address: "10.0.0.2:1".into(),
+        }];
+        add_rooms(&mut games, &[room(1)]);
+        add_rooms(&mut games, &[room(2)]);
+        assert_eq!(games.len(), 3);
+        assert_eq!(games[1].motd, "Island (Alex, 2/16)");
+        assert_eq!(games[1].address, "warpzone:k3x9q2m7ab");
+        assert!(is_warpzone(&games[1]) && !is_warpzone(&games[0]));
+        // Spectators may watch it: a row of its own that joins as one.
+        assert_eq!(games[2].address, "warpzone:watch:k3x9q2m7ab");
+        assert!(is_watch(&games[2]) && !is_watch(&games[1]));
+    }
+
     /// `takeDirty`: each world found is handed out once, in order.
     #[test]
     fn found_worlds_are_taken_once() {
@@ -274,6 +363,7 @@ mod tests {
                 games: Arc::default(),
                 stop: Arc::default(),
                 taken: Mutex::new(0),
+                _rooms: None,
             }),
         };
         let found = |s: &Scanner| -> Vec<usize> { s.take_found().iter().map(|f| f.0).collect() };

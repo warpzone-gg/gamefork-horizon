@@ -3035,6 +3035,13 @@ impl Game<'_> {
             self.adv.progress.criteria.insert(id, obtained);
             self.adv.progress.memo = None;
             let a = &tree.list[i];
+            // Warpzone fork: our achievement for a completed advancement, on this seat's
+            // Warpzone account (P1 or a splitscreen player: each its own game).
+            if self.adv.progress.done(a)
+                && let Some(achievement) = horizon_warpzone::achievements::for_advancement(&a.id)
+            {
+                horizon_warpzone::achievements::unlock(&self.options.player_name(), achievement);
+            }
             if !p.reset
                 && p.show
                 && self.adv.progress.done(a)

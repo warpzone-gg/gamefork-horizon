@@ -2,6 +2,16 @@
 //! then the game folder and the account it names.
 use super::*;
 
+/// Warpzone fork: the launcher's Warpzone arguments, taken out of the command line by
+/// [`Options::warpzone_args`] for [`Options::read`].
+#[derive(Default)]
+struct WarpzoneArgs {
+    launch: horizon_warpzone::Launch,
+    warp: horizon_warpzone::warp::WarpLaunch,
+    explicit_game_dir: bool,
+}
+static WARPZONE_ARGS: std::sync::Mutex<Option<WarpzoneArgs>> = std::sync::Mutex::new(None);
+
 #[derive(Clone)]
 pub(crate) struct Options {
     pub(super) resources: PathBuf,
@@ -54,6 +64,17 @@ pub(crate) struct Options {
     pub(super) window_size: [u32; 2],
     /// Multiplayer: `--server HOST[:PORT]` joins at start; `--name` is the offline player name.
     pub(super) server: Option<String>,
+    /// Warpzone fork: `--warpzone-host`: share the first world P1 enters as a Warpzone room.
+    pub(super) warpzone_host: bool,
+    /// Warpzone fork: warp mode (`--warpzone-warp`, the title's Warp, "start games in warp
+    /// mode"): straight into the players' last world, ESC opens the warp menu.
+    pub(super) warp: bool,
+    /// Warpzone fork: the players' local account ids in seat order (the launcher's, else
+    /// P1's), the key of their warp state.
+    pub(super) warp_ids: Vec<String>,
+    /// Warpzone fork: the launcher's party (`WARPZONE_PARTY`): each seat's account id and
+    /// controller.
+    pub(super) warpzone_party: Vec<horizon_warpzone::party::Seat>,
     /// `--name`, `HORIZON_PLAYER_NAME` or the signed-in account's name; else
     /// [`Options::player_name`] uses the kept offline name.
     pub(super) player_name: Option<String>,
@@ -109,9 +130,122 @@ impl Options {
         horizon_client::telemetry::note_player(&name);
         name
     }
+    /// Warpzone fork: whether this run keeps P1's files in their Warpzone account's save folder:
+    /// a player's game, not a server, a test run (offscreen, a frame count, a benchmark) or one
+    /// told where its files are (`--game-dir`, `--player-dir`). `HORIZON_WARPZONE_SAVES=1`/`0`
+    /// forces it either way.
+    fn per_account_saves(&self, explicit_dir: bool) -> bool {
+        match std::env::var("HORIZON_WARPZONE_SAVES").as_deref() {
+            Ok("1") => return true,
+            Ok("0") => return false,
+            _ => {}
+        }
+        !explicit_dir
+            && horizon_client::logging::player_dir_override().is_none()
+            && self.dedicated.is_none()
+            && !self.split_guest
+            && !self.offscreen
+            && self.frames.is_none()
+            && self.world_frames.is_none()
+            && self.benchmark.is_none()
+    }
+    /// Warpzone fork: the game folder becomes `player`'s save folder (the working directory);
+    /// paths given relative to the old one keep pointing where they did.
+    fn enter_account_dir(&mut self, player: &str) -> Result<()> {
+        let here = std::env::current_dir()?;
+        let dir = horizon_warpzone::saves::enter(player, &here)?;
+        self.resources = std::path::absolute(&self.resources)?;
+        self.report = self.report.take().map(std::path::absolute).transpose()?;
+        self.control = self.control.take().map(std::path::absolute).transpose()?;
+        std::env::set_current_dir(&dir)
+            .map_err(|e| format!("save folder {}: {e}", dir.display()))?;
+        warpzone_player::arrived(&dir, None);
+        log::info!("Warpzone: {player}'s save folder {}", dir.display());
+        Ok(())
+    }
+    /// Warpzone fork: the game's arguments (Android: `HORIZON_ARGS`, `process_args`) without
+    /// the launcher's Warpzone ones, which Horizon's parser would misread; those wait for
+    /// [`Options::read`]. `--export-android` and `--import-files` run here and end the process.
+    pub(crate) fn warpzone_args() -> Vec<String> {
+        let raw_args = process_args();
+        let done = |result: Result<String>| -> ! {
+            match result {
+                Ok(line) => {
+                    println!("{line}");
+                    std::process::exit(0)
+                }
+                Err(e) => {
+                    eprintln!("Horizon: {e}");
+                    std::process::exit(super::exit_code::USAGE)
+                }
+            }
+        };
+        // `--export-android [ZIP]` writes the prepared game files for the Android app.
+        if let Some(i) = raw_args.iter().position(|a| a == "--export-android") {
+            let dest = raw_args
+                .get(i + 1)
+                .filter(|a| !a.starts_with("--"))
+                .map(PathBuf::from);
+            done(warpzone_prepare::export_android(dest).map(|written| {
+                format!(
+                    "Horizon: wrote {}\nOpen it with Minecraft (Horizon) on the phone or tablet: Files app, or share it.",
+                    written.display()
+                )
+            }));
+        }
+        // `--import-files ZIP DIR` unpacks such a zip (PortMaster's launch script).
+        if let Some(i) = raw_args.iter().position(|a| a == "--import-files") {
+            let (Some(zip), Some(dir)) = (raw_args.get(i + 1), raw_args.get(i + 2)) else {
+                done(Err("--import-files needs a value: ZIP DIR".into()));
+            };
+            done(
+                warpzone_prepare::import_files(std::path::Path::new(zip), std::path::Path::new(dir))
+                    .map(|n| format!("Horizon: unpacked {n} files into {dir}")),
+            );
+        }
+        let warp = horizon_warpzone::warp::launch(&raw_args);
+        let explicit_game_dir = raw_args
+            .iter()
+            .any(|a| matches!(a.as_str(), "--game-dir" | "--gameDir"));
+        let (args, launch) = horizon_warpzone::Launch::split_args(raw_args);
+        if let Ok(mut stash) = WARPZONE_ARGS.lock() {
+            *stash = Some(WarpzoneArgs {
+                launch,
+                warp,
+                explicit_game_dir,
+            });
+        }
+        args
+    }
     /// The command line, then what it asks of the process: the game folder, the account.
     /// A bad command line is a [`launch_api::UsageError`] (exit code 2, no crash report).
     pub(super) fn read(mut o: Self) -> Result<Self> {
+        // Warpzone fork: the launcher's --warpzone-join/--warpzone-code/--warpzone-host, taken
+        // out of the command line before Horizon read it (`warpzone_args`).
+        let WarpzoneArgs {
+            launch: mut warpzone,
+            warp: mut warp_launch,
+            explicit_game_dir,
+        } = WARPZONE_ARGS
+            .lock()
+            .ok()
+            .and_then(|mut l| l.take())
+            .unwrap_or_default();
+        // Warpzone fork: the launcher's party (`WARPZONE_PARTY`): who plays, when the command
+        // line doesn't say, and each seat's controller (`split`).
+        let party = horizon_warpzone::party::from_env();
+        let party_players: Vec<String> = party
+            .iter()
+            .filter(|s| !s.account.is_empty())
+            .map(|s| s.account.clone())
+            .collect();
+        if warpzone.players.is_empty() {
+            warpzone.players = party_players.clone();
+        }
+        if warp_launch.players.is_empty() {
+            warp_launch.players = party_players;
+        }
+        o.warpzone_party = party;
         if o.pregen {
             horizon_client::command::vanilla::set_horizon_commands(true);
         }
@@ -148,10 +282,90 @@ impl Options {
         if !o.developer_single_player {
             split::launcher::read_now();
         }
+        // Warpzone fork: a game folder given on the command line is used as it is.
+        let explicit_dir = explicit_game_dir;
         if let Some(dir) = o.game_dir.take() {
             std::fs::create_dir_all(&dir)
                 .and_then(|()| std::env::set_current_dir(&dir))
                 .map_err(|e| format!("game folder {}: {e}", dir.display()))?;
+        }
+        if let Some(address) = warpzone.join_address() {
+            o.server = Some(address);
+        }
+        o.warpzone_host = warpzone.host;
+        // Warpzone fork: P1 plays as a Warpzone account. `--name` picks it (and makes it the
+        // first time); without one, the account used last; with no account at all, one is
+        // made from the name this game folder had (horizon-player.txt).
+        if horizon_warpzone::enabled() {
+            // The launcher's main player (the first of `--warpzone-players`, `WARPZONE_PARTY`
+            // or a warp hand-off, `WarpLaunch::main_player`) is seat 1, not the account this
+            // game used last (an explicit `--name` still wins).
+            if o.player_name.is_none()
+                && let Some(n) = warpzone.first_player().or_else(|| {
+                    warp_launch
+                        .main_player()
+                        .and_then(horizon_warpzone::accounts::player_of)
+                })
+            {
+                o.player_name = Some(n);
+            }
+            let wanted = o.player_name.clone();
+            let name = match &wanted {
+                Some(n) => Some(n.clone()),
+                None => {
+                    horizon_warpzone::accounts::default_player().or_else(|| Some(o.player_name()))
+                }
+            };
+            match name {
+                Some(n) if horizon_warpzone::accounts::find(&n).is_some() => {
+                    o.player_name = Some(n);
+                }
+                Some(n) if wanted.is_some() || horizon_warpzone::accounts::list().is_empty() => {
+                    if let Err(e) = horizon_warpzone::accounts::create(&n) {
+                        log::warn!("Warpzone: no account for {n}: {e}");
+                    }
+                    o.player_name = Some(n);
+                }
+                Some(n) => o.player_name = Some(n),
+                None => {}
+            }
+            // Warpzone fork (save data per account): P1's account is the primary one; the game
+            // runs in its own save folder (worlds, options...), adopting the old shared one once.
+            if let Some(n) = o.player_name.clone()
+                && o.per_account_saves(explicit_dir)
+            {
+                o.enter_account_dir(&n)?;
+            }
+            if let Some(n) = &o.player_name {
+                horizon_warpzone::accounts::touch(n);
+                // The account's own options from its other devices, before they are read.
+                horizon_warpzone::options::pull(
+                    n,
+                    &Game::options_path(),
+                    std::time::Duration::from_secs(2),
+                );
+                eprintln!(
+                    "Warpzone: P1 plays as {n} (launcher seats: {:?})",
+                    warpzone.players
+                );
+            }
+            horizon_warpzone::accounts::reconcile_in_background();
+            // Warpzone fork: the players' set, and warp mode.
+            o.warp_ids = if warp_launch.players.is_empty() {
+                horizon_warpzone::warp::ids_of(&[o.player_name()])
+            } else {
+                warp_launch.players.clone()
+            };
+            if warp_launch.warp
+                && o.world.is_none()
+                && o.quick_play.is_none()
+                && o.server.is_none()
+                && o.dedicated.is_none()
+                && o.benchmark.is_none()
+            {
+                o.warp = true;
+                o.warp_into_world()?;
+            }
         }
         // Vanilla's quick play (Main, QuickPlay.joinSingleplayerWorld): only a
         // world that exists opens; else the title screen. --world also creates one.
@@ -174,6 +388,58 @@ impl Options {
         self.timeout
             .or(self.frames.map(|_| Duration::from_secs(120)))
     }
+    /// Warpzone fork: warp mode's world: the one these players played last, from the seat's
+    /// game folder that holds it (any seat's, whatever the seat order), else the newest world
+    /// in a seat's folder that holds every seat's character, else P1's own record or P1's
+    /// latest world, and only then a new one in P1's folder (2026-11-20: the player in seat 1 got a
+    /// new world of their own while the pair's lived in the other seat's folder).
+    fn warp_into_world(&mut self) -> Result<()> {
+        // Warpzone fork (2026-11-22, Warpzone 0.3.56): the main player (the launcher's first
+        // account, P1, whose folder this is) decides: their record with these players, else
+        // the world they played last, else a new one. No world from another seat's folder.
+        use horizon_warpzone::warp;
+        let saves = std::env::current_dir()?.join("saves");
+        let exists = |w: &str| saves.join(w).join("level.dat").is_file();
+        let last = warp::load(&self.warp_ids);
+        let recorded = last.as_ref().and_then(|r| {
+            let world = r.world.as_deref()?;
+            // Newer in the main player's cloud (played on another device) or only there: down first.
+            horizon_warpzone::worlds::download_before_warp(&self.player_name(), &saves, world);
+            exists(world).then(|| world.to_owned())
+        });
+        match recorded.or_else(|| self.warp_latest_world(&saves)) {
+            Some(world) => {
+                eprintln!("Warpzone: warp: continuing {world}");
+                self.world = Some(world);
+            }
+            None => {
+                let world = warp::new_world_name(|w| saves.join(w).exists());
+                self.creative = last.is_some_and(|r| r.mode == "creative");
+                // A world of its own: a fresh seed, as Create New World picks one.
+                self.seed = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_nanos() as i64 ^ 0x5DEE_CE66_D);
+                eprintln!("Warpzone: warp: a new world {world}");
+                self.world = Some(world);
+            }
+        }
+        Ok(())
+    }
+    /// Warpzone fork: the world in `saves` played last (its level.dat written last).
+    fn warp_latest_world(&self, saves: &std::path::Path) -> Option<String> {
+        std::fs::read_dir(saves)
+            .ok()?
+            .flatten()
+            .filter_map(|e| {
+                let played = std::fs::metadata(e.path().join("level.dat"))
+                    .ok()?
+                    .modified()
+                    .ok()?;
+                Some((played, e.file_name().into_string().ok()?))
+            })
+            .max()
+            .map(|(_, name)| name)
+    }
     /// The command line alone: no file is read and nothing changes. `None` for `--help` and
     /// `--launch-api`, which print and end the run.
     #[cfg(test)]
@@ -194,8 +460,24 @@ impl Options {
             .ok_or("missing executable directory")?
             .join("resources");
         let mut o = Self {
-            resources: if sibling.join("horizon-resources.json").exists() {
+            // Warpzone fork: `HORIZON_RESOURCES` first, for a platform with no command line of
+            // its own (Android: crates/horizon-android sets it to the imported game files).
+            resources: if let Some(dir) =
+                std::env::var_os("HORIZON_RESOURCES").filter(|d| !d.is_empty())
+            {
+                PathBuf::from(dir)
+            } else if sibling.join("horizon-resources.json").exists() {
                 sibling
+            } else if let Some(prepared) = warpzone_prepare::ready() {
+                prepared
+            } else if horizon_warpzone::enabled()
+                && !std::path::Path::new(".local/horizon-client")
+                    .join(horizon_core::VANILLA_VERSION)
+                    .join("horizon-resources.json")
+                    .is_file()
+            {
+                // Not prepared yet: the preparation screen fills this folder.
+                warpzone_prepare::prepared_dir()
             } else {
                 std::path::Path::new(".local/horizon-client").join(horizon_core::VANILLA_VERSION)
             },
@@ -229,6 +511,10 @@ impl Options {
                 .ok()
                 .and_then(|v| v.parse().ok()),
             server: None,
+            warpzone_host: false,
+            warp: false,
+            warp_ids: Vec::new(),
+            warpzone_party: Vec::new(),
             player_name: std::env::var("HORIZON_PLAYER_NAME")
                 .ok()
                 .filter(|n| !n.is_empty()),
@@ -241,7 +527,13 @@ impl Options {
                 installation_side,
                 jar_side,
                 overrides_dir: context.game_dir.join(horizon_mod_package::mod_list::DIR),
-                dev: context.dev_mods,
+                // Warpzone fork: the mods the launcher made active from the Warpzone archive (or a
+                // room's set, horizon_warpzone::mods) are on, after the game folder's own.
+                dev: context
+                    .dev_mods
+                    .into_iter()
+                    .chain(horizon_warpzone::mods::loaded().paths.iter().cloned())
+                    .collect(),
                 ..Default::default()
             },
             execution_role: execution_role::ExecutionRole::Client,

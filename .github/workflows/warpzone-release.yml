@@ -1,0 +1,245 @@
+name: release
+# Warpzone fork: a tag v<version> builds every platform (Linux, Windows, macOS, PortMaster,
+# Android), makes the GitHub release and publishes the same version on warpzone.gg with `wz
+# publish`. The notes are CHANGELOG.md's section of that version. Run it by hand
+# (workflow_dispatch) to build without publishing.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to build (nothing is published)
+        required: true
+permissions:
+  contents: read
+concurrency:
+  group: release-${{ github.ref }}
+env:
+  CARGO_TERM_COLOR: never
+  WARPZONE_DEFAULT_SERVER: https://warpzone.gg
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      publish: ${{ steps.v.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        env:
+          INPUT: ${{ inputs.version }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = push ]; then V=${GITHUB_REF_NAME#v}; P=true; else V=$INPUT; P=false; fi
+          [[ "$V" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || { echo "::error::not a version: $V"; exit 1; }
+          if [ "$P" = true ]; then
+            grep -qx "## $V" CHANGELOG.md || { echo "::error::CHANGELOG.md has no section ## $V"; exit 1; }
+          fi
+          echo "version=$V" >> "$GITHUB_OUTPUT"; echo "publish=$P" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: plan
+    name: build ${{ matrix.platform }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux
+            os: ubuntu-22.04
+            asset: linux-x86_64.tar.gz
+          - platform: windows
+            os: ubuntu-24.04
+            asset: windows-x86_64.zip
+            targets: x86_64-pc-windows-gnu
+          - platform: portmaster
+            os: ubuntu-24.04
+            asset: portmaster.zip
+            targets: aarch64-unknown-linux-gnu
+          - platform: android
+            os: ubuntu-24.04
+            asset: android.apk
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 300
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Free disk space
+        if: runner.os == 'Linux'
+        run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/share/swift /usr/local/share/boost "$AGENT_TOOLSDIRECTORY" || true
+      - id: rust
+        run: echo "version=$(cat tools/ci/rust-version)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.rust.outputs.version }}
+          components: rust-src
+          targets: wasm32-unknown-unknown${{ matrix.targets && format(',{0}', matrix.targets) || '' }}
+      - name: Linux packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev
+          if [ "${{ matrix.platform }}" = windows ]; then sudo apt-get install -y --no-install-recommends mingw-w64; fi
+      - name: zig and cargo-zigbuild
+        if: matrix.platform == 'portmaster'
+        run: |
+          python3 -m pip install --user ziglang==0.13.0
+          mkdir -p "$HOME/.local/bin"
+          printf '#!/bin/sh\nexec python3 -m ziglang "$@"\n' > "$HOME/.local/bin/zig"; chmod +x "$HOME/.local/bin/zig"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          cargo install --locked cargo-zigbuild@0.24.1
+      - uses: actions/setup-java@v4
+        if: matrix.platform == 'android'
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Android SDK and NDK
+        if: matrix.platform == 'android'
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;27.2.12479018" "build-tools;35.0.0" "platforms;android-35" > /dev/null
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+      - name: Android signing key
+        if: matrix.platform == 'android'
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          # Without the secrets (a fork) build.sh makes a throwaway key.
+          if [ -n "$KEYSTORE" ]; then
+            K="$RUNNER_TEMP/android"; mkdir -p "$K"
+            printf '%s' "$KEYSTORE" | base64 -d > "$K/release.jks"
+            printf '%s' "$PASSWORD" > "$K/release.pass"
+            echo "ANDROID_KEYSTORE=$K/release.jks" >> "$GITHUB_ENV"
+            echo "ANDROID_KEYSTORE_PASS_FILE=$K/release.pass" >> "$GITHUB_ENV"
+          fi
+      - name: warpzone-core and the exporter classes
+        run: packaging/warpzone/ci/fetch-inputs.sh
+      - name: Build
+        run: packaging/warpzone/ci/build.sh ${{ matrix.platform }} "$VERSION"
+      - name: Forget the signing key
+        if: always() && matrix.platform == 'android'
+        run: rm -rf "$RUNNER_TEMP/android"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: horizon-${{ matrix.asset }}
+          path: dist/horizon-${{ needs.plan.outputs.version }}-${{ matrix.asset }}
+          if-no-files-found: error
+          retention-days: 7
+
+  # The Mac programs: each architecture in a job of its own (a cold release build of one takes
+  # about an hour on GitHub's Macs), then one universal archive.
+  macos-arch:
+    needs: plan
+    name: build macos ${{ matrix.arch }}
+    strategy:
+      matrix:
+        arch: [aarch64, x86_64]
+    runs-on: macos-15
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+      - id: rust
+        run: echo "version=$(cat tools/ci/rust-version)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.rust.outputs.version }}
+          targets: ${{ matrix.arch }}-apple-darwin
+      - name: warpzone-core and the exporter classes
+        run: packaging/warpzone/ci/fetch-inputs.sh
+      - name: Build
+        env:
+          HORIZON_WARPZONE_VERSION: ${{ needs.plan.outputs.version }}
+        run: packaging/warpzone/ci/build.sh macos-arch ${{ matrix.arch }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-${{ matrix.arch }}
+          path: |
+            target/${{ matrix.arch }}-apple-darwin/release/horizon-client
+            target/${{ matrix.arch }}-apple-darwin/release/horizon-ctl
+            target/${{ matrix.arch }}-apple-darwin/release/horizon-prepare
+            target/${{ matrix.arch }}-apple-darwin/release/horizon-server
+          if-no-files-found: error
+          retention-days: 3
+
+  macos:
+    needs: [plan, macos-arch]
+    name: build macos
+    runs-on: macos-15
+    timeout-minutes: 90
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: rust
+        run: echo "version=$(cat tools/ci/rust-version)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.rust.outputs.version }}
+          components: rust-src
+          targets: wasm32-unknown-unknown
+      - uses: actions/download-artifact@v4
+        with:
+          name: macos-aarch64
+          path: target/aarch64-apple-darwin/release
+      - uses: actions/download-artifact@v4
+        with:
+          name: macos-x86_64
+          path: target/x86_64-apple-darwin/release
+      - name: warpzone-core and the exporter classes
+        run: packaging/warpzone/ci/fetch-inputs.sh
+      - name: Universal, signed ad hoc, packaged
+        env:
+          MACOS_PREBUILT: '1'
+        run: |
+          chmod +x target/*-apple-darwin/release/horizon-*
+          packaging/warpzone/ci/build.sh macos "$VERSION"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: horizon-macos-universal.tar.gz
+          path: dist/horizon-${{ needs.plan.outputs.version }}-macos-universal.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: [plan, build, macos]
+    if: needs.plan.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: assets
+          merge-multiple: true
+      - name: Notes and checksums
+        run: |
+          awk -v h="## $VERSION" '$0==h{on=1; next} /^## /{on=0} on' CHANGELOG.md > NOTES.md
+          [ -s NOTES.md ] || { echo "::error::empty notes"; exit 1; }
+          cat NOTES.md
+          (cd assets && sha256sum horizon-* > SHA256SUMS && cat SHA256SUMS)
+      - name: GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "v$VERSION" > /dev/null 2>&1 ||
+            gh release create "v$VERSION" --title "Horizon for Warpzone $VERSION" --notes-file NOTES.md assets/*
+      - name: warpzone.gg
+        env:
+          WARPZONE_PUBLISH_TOKEN: ${{ secrets.WARPZONE_PUBLISH_TOKEN }}
+          WARPZONE_SERVER: https://warpzone.gg
+        run: |
+          WZ=$(cat packaging/warpzone/warpzone-version)
+          U="https://github.com/warpzone-gg/warpzone/releases/download/v$WZ"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/wz" "$U/wz-$WZ-x86_64-unknown-linux-musl"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/SHA256SUMS" "$U/SHA256SUMS"
+          (cd "$RUNNER_TEMP" && grep " wz-$WZ-x86_64-unknown-linux-musl\$" SHA256SUMS | sed "s/wz-$WZ-x86_64-unknown-linux-musl/wz/" | sha256sum -c -)
+          chmod +x "$RUNNER_TEMP/wz"
+          if curl -fsS "$WARPZONE_SERVER/api/v1/games/horizon/releases/$VERSION" > /dev/null 2>&1; then
+            echo "$VERSION is on warpzone.gg already"; exit 0
+          fi
+          "$RUNNER_TEMP/wz" publish horizon "$VERSION" --prerelease --notes NOTES.md \
+            --descriptor packaging/warpzone/horizon.toml $(ls assets/horizon-*)
+          curl -fsS "$WARPZONE_SERVER/api/v1/games/horizon/releases/$VERSION" | head -c 400

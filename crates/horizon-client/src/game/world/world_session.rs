@@ -42,6 +42,8 @@ impl Game<'_> {
                 self.open_options_at(true, horizon_client::options_ui::Page::Credits)
             }
             Action::Mods => self.open_options_at(true, horizon_client::options_ui::Page::Mods),
+            // Warpzone fork: the title's account button.
+            Action::SwitchPlayer => self.open_player_switch(),
             Action::OpenUri(uri) => packs::open_uri(&uri),
             Action::CopyText(text) => {
                 use horizon_client::clipboard::Clipboard;
@@ -131,6 +133,10 @@ impl Game<'_> {
             return Ok(());
         }
         world_loading::world_data_used();
+        // Warpzone fork: the world P1 plays goes to the account after the session.
+        if !self.options.split_guest {
+            warpzone_sync::opened(folder);
+        }
         if self.defer_world_entry(PendingWorldEntry::Local {
             folder: folder.to_owned(),
             name: name.map(str::to_owned),

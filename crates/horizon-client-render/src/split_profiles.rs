@@ -59,6 +59,8 @@ pub struct SplitProfiles {
     pub taken: Vec<String>,
     pub accounts: Vec<String>,
     pub offline_accounts: Vec<String>,
+    /// Warpzone fork: this machine's Warpzone accounts among the names (one per player).
+    pub warpzone: Vec<String>,
     pub current: Option<String>,
     /// Why the last pick can't play (an online server, an expired sign-in), until the next.
     pub refused: Option<String>,
@@ -73,6 +75,39 @@ pub struct SplitProfiles {
     forgotten: Option<String>,
     /// New Profile...: the name being typed.
     new: Option<ui::EditBox>,
+    /// Warpzone fork: what the name field is for (New Profile, another name for a taken one,
+    /// a link code), the link code page, and what the game is asked to do.
+    pub warpzone_on: bool,
+    /// Warpzone accounts whose name turned out to be taken: picking one asks for another.
+    pub conflicts: Vec<String>,
+    /// The game works on a request (the server answers): shown instead of the buttons' effect.
+    pub busy: Option<String>,
+    field: Field,
+    /// The link code page: the account, and its code once the server made one.
+    code: Option<(String, Option<String>)>,
+    request: Option<Request>,
+}
+
+/// Warpzone fork: what the name field on the second page is for.
+#[derive(Clone, Default, PartialEq)]
+enum Field {
+    #[default]
+    New,
+    /// Another name for this account's taken one.
+    Rename(String),
+    /// A link code from another device.
+    Link,
+}
+
+/// Warpzone fork: what the page asks the game to do (it needs the server).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Request {
+    /// The account `player` takes `name` instead of its taken name.
+    Rename { player: String, name: String },
+    /// Add the account of a link code made on another device.
+    Link(String),
+    /// A link code for `player`'s account, for another device.
+    LinkCode(String),
 }
 
 /// What a press did, for the options screen.
@@ -95,6 +130,9 @@ enum Target {
     Keep,
     Previous,
     Next,
+    LinkCode(usize),
+    EnterCode,
+    CodeDone,
 }
 
 /// A button: where, what it says, whether it can be pressed, what it does.
@@ -125,8 +163,44 @@ impl SplitProfiles {
         self.forgotten.take()
     }
 
+    /// Warpzone fork: what the game is asked to do. Taken once.
+    pub fn take_request(&mut self) -> Option<Request> {
+        self.request.take()
+    }
+
+    /// Warpzone fork: the link code the server made for the account on the code page.
+    pub fn show_code(&mut self, code: String) {
+        if let Some((_, c)) = &mut self.code {
+            *c = Some(code);
+        }
+    }
+
+    /// Warpzone fork: the game picks `name` for this player (an account it just linked or
+    /// renamed), as if it was pressed.
+    pub fn choice_of(&mut self, name: String) {
+        self.choice = Some(Some(name));
+    }
+
+    /// Warpzone fork: a taken name was given up for another, or an account linked: back to the
+    /// list.
+    pub fn renamed(&mut self) {
+        self.new = None;
+        self.filled = false;
+    }
+
+    /// Warpzone fork: the name field on the second page, for `field`.
+    fn open_field(&mut self, field: Field) {
+        let mut edit = ui::EditBox::new(0.0, 0.0, 200.0, 20.0);
+        edit.max_length = NAME_MAX;
+        edit.focused = true;
+        self.field = field;
+        self.new = Some(edit);
+    }
+
     fn editable(&self, name: &str) -> bool {
-        !self.accounts.contains(&name.to_owned()) && !self.taken.contains(&name.to_owned())
+        !self.accounts.contains(&name.to_owned())
+            && !self.warpzone.contains(&name.to_owned())
+            && !self.taken.contains(&name.to_owned())
     }
 
     fn buttons(&self, w: f32, h: f32) -> Vec<Button> {
@@ -150,18 +224,32 @@ impl SplitProfiles {
                 ),
             ];
         }
+        if self.code.is_some() {
+            return vec![button(
+                field_top(h) + 50.0,
+                lang::get_or("gui.done", "Done"),
+                true,
+                Target::CodeDone,
+            )];
+        }
         if let Some(field) = &self.new {
             let name = field.value.trim();
-            // A new name: not one on the list already.
-            let ok = valid_name(name) && !self.names.iter().any(|n| n.eq_ignore_ascii_case(name));
+            // A new name: not one on the list already. A link code: letters and digits.
+            let ok = match self.field {
+                Field::Link => {
+                    let n = name.chars().filter(|c| c.is_ascii_alphanumeric()).count();
+                    (4..=16).contains(&n)
+                }
+                _ => valid_name(name) && !self.names.iter().any(|n| n.eq_ignore_ascii_case(name)),
+            };
+            let label = match self.field {
+                Field::New => tr("horizon.splitscreen.profiles.create", "Create"),
+                Field::Rename(_) => tr("horizon.warpzone.rename", "Use This Name"),
+                Field::Link => tr("horizon.warpzone.link", "Link Account"),
+            };
             let top = field_top(h);
             return vec![
-                button(
-                    top + 25.0,
-                    tr("horizon.splitscreen.profiles.create", "Create"),
-                    ok,
-                    Target::Create,
-                ),
+                button(top + 25.0, label, ok && self.busy.is_none(), Target::Create),
                 button(
                     top + 50.0,
                     lang::get_or("gui.back", "Back"),
@@ -179,7 +267,13 @@ impl SplitProfiles {
             .take(SHOWN)
         {
             let microsoft = self.accounts.contains(name);
+            let warpzone = self.warpzone.contains(name);
             let mut label = name.clone();
+            if self.conflicts.contains(name) && !microsoft {
+                label.push_str(&tr("horizon.warpzone.name_taken_mark", " (name taken)"));
+            } else if warpzone && !microsoft {
+                label.push_str(&tr("horizon.splitscreen.profiles.warpzone", " (Warpzone)"));
+            }
             if microsoft {
                 label.push_str(&if self.offline_accounts.contains(name) {
                     tr("horizon.splitscreen.profiles.offline", " (Offline)")
@@ -191,13 +285,26 @@ impl SplitProfiles {
                 label.push_str(&tr("horizon.splitscreen.profiles.you", " - you"));
             }
             let y = 44.0 + (i % SHOWN) as f32 * 24.0;
+            // Warpzone fork: a Warpzone account has a link code button where the bin is.
+            let linkable = warpzone && !microsoft && self.warpzone_on;
+            let fixed = (microsoft || warpzone) && !linkable;
             buttons.push((
-                [x, y, if microsoft { 200.0 } else { 176.0 }, 20.0],
+                [x, y, if fixed { 200.0 } else { 176.0 }, 20.0],
                 label,
                 !self.taken.contains(name),
                 Target::Profile(i),
             ));
-            if !microsoft {
+            if linkable {
+                buttons.push((
+                    [x + 180.0, y, 20.0, 20.0],
+                    tr("horizon.warpzone.link_code_for", "Link code for %s")
+                        .replacen("%s", name, 1),
+                    self.busy.is_none(),
+                    Target::LinkCode(i),
+                ));
+                continue;
+            }
+            if !fixed {
                 buttons.push((
                     [x + 180.0, y, 20.0, 20.0],
                     tr("horizon.splitscreen.profiles.forget_named", "Forget %s")
@@ -229,6 +336,15 @@ impl SplitProfiles {
             true,
             Target::New,
         ));
+        if self.warpzone_on {
+            y += 24.0;
+            buttons.push(button(
+                y,
+                tr("horizon.warpzone.enter_code", "Enter Link Code..."),
+                self.busy.is_none(),
+                Target::EnterCode,
+            ));
+        }
         let cancel = lang::get_or("gui.cancel", "Cancel");
         buttons.push(button(y + 24.0, cancel, true, Target::Cancel));
         buttons
@@ -278,20 +394,82 @@ impl SplitProfiles {
             if let Some(why) = &self.refused {
                 line(batch, why, 176.0, rgba(255, 85, 85, 255));
             }
-        } else if let Some(field) = &mut self.new {
+        } else if let Some((name, code)) = &self.code {
+            // Warpzone fork: the link code for another device.
             graphics_style::title(
                 batch,
                 atlas,
-                &Text::literal(tr("horizon.splitscreen.profiles.new_title", "New Profile")),
+                &Text::literal(tr("horizon.warpzone.link_code_title", "Link Code")),
             );
+            let width = |text: &str| HudBatch::text_width(atlas, text).ceil();
+            let top = field_top(h);
+            match code {
+                Some(code) => {
+                    line(batch, code, top - 10.0, rgba(255, 255, 85, 255));
+                    let how = tr(
+                        "horizon.warpzone.link_code_how",
+                        "On your other device: Enter Link Code (in Minecraft's profile page or the Warpzone launcher's Players page). The code works for 10 minutes, once.",
+                    )
+                    .replacen("%s", name, 1);
+                    for (k, text) in wrap(&how, (w - 24.0).min(300.0), width).iter().enumerate() {
+                        line(batch, text, top + 6.0 + 10.0 * k as f32, grey);
+                    }
+                }
+                None => {
+                    let why = self
+                        .refused
+                        .clone()
+                        .or_else(|| self.busy.clone())
+                        .unwrap_or_default();
+                    let color = if self.refused.is_some() {
+                        rgba(255, 85, 85, 255)
+                    } else {
+                        grey
+                    };
+                    for (k, text) in wrap(&why, (w - 24.0).min(300.0), width).iter().enumerate() {
+                        line(batch, text, top + 10.0 * k as f32, color);
+                    }
+                }
+            }
+        } else if let Some(field) = &mut self.new {
+            let (title, hint) = match &self.field {
+                Field::New => (
+                    tr("horizon.splitscreen.profiles.new_title", "New Profile"),
+                    tr(
+                        "horizon.splitscreen.profiles.name_hint",
+                        "Name (3 to 16 letters, digits, _)",
+                    ),
+                ),
+                Field::Rename(old) => (
+                    tr("horizon.warpzone.name_taken_title", "%s is taken").replacen("%s", old, 1),
+                    tr(
+                        "horizon.warpzone.name_taken_hint",
+                        "Choose another name for this player",
+                    ),
+                ),
+                Field::Link => (
+                    tr("horizon.warpzone.enter_code_title", "Enter Link Code"),
+                    tr(
+                        "horizon.warpzone.enter_code_hint",
+                        "The code from your other device",
+                    ),
+                ),
+            };
+            graphics_style::title(batch, atlas, &Text::literal(title));
             let (x, top) = ((w / 2.0).floor() - 100.0, field_top(h));
-            let label = tr(
-                "horizon.splitscreen.profiles.name_hint",
-                "Name (3 to 16 letters, digits, _)",
-            );
-            batch.text(atlas, &label, x, top - 14.0, grey, true);
+            batch.text(atlas, &hint, x, top - 14.0, grey, true);
             (field.x, field.y, field.width, field.height) = (x, top, 200.0, 20.0);
             field.draw(batch, atlas, None);
+            // Under Back: the server's answer, or that it is asked.
+            let width = |text: &str| HudBatch::text_width(atlas, text).ceil();
+            let (why, color) = match (&self.refused, &self.busy) {
+                (Some(r), _) => (r.clone(), rgba(255, 85, 85, 255)),
+                (None, Some(b)) => (b.clone(), grey),
+                _ => (String::new(), grey),
+            };
+            for (k, text) in wrap(&why, (w - 24.0).min(300.0), width).iter().enumerate() {
+                line(batch, text, top + 80.0 + 10.0 * k as f32, color);
+            }
         } else {
             let title = match self.current {
                 Some(_) => tr(
@@ -329,6 +507,7 @@ impl SplitProfiles {
         for ([x, y, bw, bh], label, enabled, target) in &buttons {
             let hover = ui::hovered(cursor, *x, *y, *bw, *bh);
             let remove = matches!(target, Target::Remove(_));
+            let link = matches!(target, Target::LinkCode(_));
             if hover && let Target::Profile(i) = target {
                 let name = &self.names[*i];
                 if self.accounts.contains(name) {
@@ -342,7 +521,7 @@ impl SplitProfiles {
                     });
                 }
             }
-            let mut text = Text::literal(if remove { "" } else { label });
+            let mut text = Text::literal(if remove || link { "" } else { label });
             if matches!(target, Target::Forget) {
                 text = text.with_color(0xFF5555);
             }
@@ -355,6 +534,38 @@ impl SplitProfiles {
                 crate::widgets::declare_action(action, [*x, *y, *bw, *bh], *enabled);
             }
             ui::button(batch, atlas, *x, *y, *bw, *bh, &text, *enabled, hover);
+            if link {
+                // Warpzone fork: two chain links, drawn like the bin.
+                crate::widgets::record(label, [*x, *y, *bw, *bh], *enabled);
+                let color = if *enabled { u32::MAX } else { grey };
+                for (row, bits) in [
+                    0b0000110u8,
+                    0b0001001,
+                    0b0010110,
+                    0b0110100,
+                    0b1001000,
+                    0b0110000,
+                ]
+                .iter()
+                .enumerate()
+                {
+                    for col in 0..7 {
+                        if bits & (1 << (6 - col)) != 0 {
+                            batch.fill(
+                                atlas,
+                                x + 6.0 + col as f32,
+                                y + 7.0 + row as f32,
+                                1.0,
+                                1.0,
+                                color,
+                            );
+                        }
+                    }
+                }
+                if hover {
+                    tip = Some(label.clone());
+                }
+            }
             if remove {
                 crate::widgets::record(label, [*x, *y, *bw, *bh], *enabled);
                 let color = if *enabled { u32::MAX } else { grey };
@@ -447,7 +658,28 @@ impl SplitProfiles {
         match target {
             Target::Profile(i) => {
                 self.refused = None;
-                self.choice = self.names.get(i).cloned().map(Some);
+                match self.names.get(i).cloned() {
+                    // Warpzone fork: a taken name asks for another first.
+                    Some(name) if self.conflicts.contains(&name) => {
+                        self.open_field(Field::Rename(name));
+                    }
+                    name => self.choice = name.map(Some),
+                }
+            }
+            Target::LinkCode(i) => {
+                self.refused = None;
+                if let Some(name) = self.names.get(i).cloned() {
+                    self.request = Some(Request::LinkCode(name.clone()));
+                    self.code = Some((name, None));
+                }
+            }
+            Target::EnterCode => {
+                self.refused = None;
+                self.open_field(Field::Link);
+            }
+            Target::CodeDone => {
+                self.code = None;
+                self.refused = None;
             }
             Target::Remove(i) => {
                 self.forgetting = self.names.get(i).cloned();
@@ -455,15 +687,14 @@ impl SplitProfiles {
             }
             Target::Keep => self.forgetting = None,
             Target::Forget => self.forgotten = self.forgetting.take(),
-            Target::New => {
-                let mut field = ui::EditBox::new(0.0, 0.0, 200.0, 20.0);
-                field.max_length = NAME_MAX;
-                self.new = Some(field);
-            }
+            Target::New => self.open_field(Field::New),
             Target::Previous => self.page = self.page().saturating_sub(1),
             Target::Next => self.page = self.page() + 1,
             Target::Create => self.create(),
-            Target::Back => self.new = None,
+            Target::Back => {
+                self.new = None;
+                self.refused = None;
+            }
             Target::Cancel => {
                 self.choice = Some(None);
                 return Click::Done;
@@ -480,8 +711,22 @@ impl SplitProfiles {
             .any(|b| b.3 == Target::Create && b.2);
         if let (true, Some(field)) = (can, &self.new) {
             self.refused = None;
-            self.choice = Some(Some(field.value.trim().to_owned()));
-            self.new = None;
+            let value = field.value.trim().to_owned();
+            match self.field.clone() {
+                Field::New => {
+                    self.choice = Some(Some(value));
+                    self.new = None;
+                }
+                // Warpzone fork: the game asks the server and closes the field (`renamed`) or
+                // says why not (`refused`).
+                Field::Rename(player) => {
+                    self.request = Some(Request::Rename {
+                        player,
+                        name: value,
+                    })
+                }
+                Field::Link => self.request = Some(Request::Link(value)),
+            }
         }
     }
 
@@ -498,6 +743,13 @@ impl SplitProfiles {
         if self.forgetting.is_some() {
             if key == K::Escape {
                 self.forgetting = None;
+            }
+            return true;
+        }
+        if self.code.is_some() {
+            if matches!(key, K::Escape | K::Enter | K::NumpadEnter) {
+                self.code = None;
+                self.refused = None;
             }
             return true;
         }
@@ -544,10 +796,20 @@ impl SplitProfiles {
         if let Some(name) = &self.forgetting {
             return serde_json::json!({"mode": "splitscreen-forget-profile", "profile": name});
         }
+        if let Some((name, code)) = &self.code {
+            return serde_json::json!({"mode": "splitscreen-link-code", "profile": name,
+                "code": code, "busy": self.busy, "refused": self.refused});
+        }
         match &self.new {
             Some(field) => serde_json::json!({
-                "mode": "splitscreen-new-profile",
+                "mode": match self.field {
+                    Field::New => "splitscreen-new-profile",
+                    Field::Rename(_) => "splitscreen-rename-profile",
+                    Field::Link => "splitscreen-enter-link-code",
+                },
                 "fields": { "name": field.value },
+                "busy": self.busy,
+                "refused": self.refused,
             }),
             // Until the game fills the list: the page is not ready to pick from.
             None if !self.filled => serde_json::json!({ "mode": "splitscreen-profiles-loading" }),
@@ -556,6 +818,7 @@ impl SplitProfiles {
                 "profiles": self.names,
                 "taken": self.taken,
                 "refused": self.refused,
+                "conflicts": self.conflicts,
             }),
         }
     }
@@ -727,5 +990,52 @@ mod tests {
             Some(None),
             "Escape on the list cancels, as Cancel does"
         );
+    }
+
+    /// Warpzone fork: a taken name asks for another before it plays; codes go to the game.
+    #[test]
+    fn warpzone_taken_names_and_link_codes() {
+        let atlas = atlas();
+        let mut p = SplitProfiles {
+            filled: true,
+            names: vec!["Ann".into(), "Bea".into()],
+            warpzone: vec!["Ann".into(), "Bea".into()],
+            conflicts: vec!["Bea".into()],
+            warpzone_on: true,
+            ..Default::default()
+        };
+        press(&mut p, &atlas, "Bea (name taken)");
+        assert_eq!(p.take_choice(), None, "a taken name does not play");
+        assert_eq!(p.state()["mode"], "splitscreen-rename-profile");
+        p.type_text("ann");
+        assert!(!p.buttons(427.0, 240.0)[0].2, "a name on the list already");
+        p.key(winit::keyboard::KeyCode::Backspace, None);
+        p.type_text("y");
+        p.key(winit::keyboard::KeyCode::Enter, None);
+        assert_eq!(
+            p.take_request(),
+            Some(Request::Rename {
+                player: "Bea".into(),
+                name: "any".into()
+            })
+        );
+        p.renamed();
+        assert_eq!(p.state()["mode"], "splitscreen-profiles-loading");
+        p.filled = true; // the game fills it again
+
+        press(&mut p, &atlas, "Enter Link Code...");
+        p.type_text("ab");
+        assert!(!p.buttons(427.0, 240.0)[0].2, "too short for a code");
+        p.type_text("c-def");
+        press(&mut p, &atlas, "Link Account");
+        assert_eq!(p.take_request(), Some(Request::Link("abc-def".into())));
+        press(&mut p, &atlas, "Back");
+
+        press(&mut p, &atlas, "Link code for Ann");
+        assert_eq!(p.take_request(), Some(Request::LinkCode("Ann".into())));
+        p.show_code("K7Q2M9XD".into());
+        assert_eq!(p.state()["code"], "K7Q2M9XD");
+        press(&mut p, &atlas, "Done");
+        assert_eq!(p.state()["mode"], "splitscreen-profiles");
     }
 }

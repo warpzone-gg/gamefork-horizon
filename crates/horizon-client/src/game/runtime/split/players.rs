@@ -42,6 +42,11 @@ fn local_server(address: &str) -> bool {
     if address.starts_with(horizon_client::net::FRIEND) {
         return false;
     }
+    // Warpzone fork: a Warpzone room is a friend's Horizon world (offline mode, as Open to
+    // LAN): every player at this machine joins it with their own Warpzone account.
+    if address.starts_with(horizon_client::net::WARPZONE) {
+        return true;
+    }
     let Some((host, port)) = horizon_protocol::servers::parse_address(address) else {
         return false;
     };
@@ -157,6 +162,7 @@ impl Split<'_> {
             widgets: Default::default(),
             entered: false,
             bumpers: [false; 2],
+            warpzone_job: None,
         });
         self.planned_window(i, seat);
         if let Some(name) = name {
@@ -254,6 +260,14 @@ impl Split<'_> {
                 page.names.insert(0, me.clone());
             }
             page.accounts = accounts.clone();
+            let warpzone = horizon_warpzone::accounts::list();
+            page.warpzone = warpzone.iter().map(|a| a.player.clone()).collect();
+            page.conflicts = warpzone
+                .iter()
+                .filter(|a| a.conflict && !a.registered)
+                .map(|a| a.player.clone())
+                .collect();
+            page.warpzone_on = horizon_warpzone::enabled();
             page.offline_accounts = launcher::unavailable();
             page.offline_accounts.extend(
                 self.accounts
@@ -274,6 +288,13 @@ impl Split<'_> {
         offline.retain(|n| !accounts.iter().any(|a| a.eq_ignore_ascii_case(n)));
         offline.sort_by_key(|n| n.to_lowercase());
         let mut names = accounts.clone();
+        // Warpzone fork: this machine's Warpzone accounts, used most recently first.
+        for a in horizon_warpzone::accounts::list() {
+            if !names.iter().any(|n| n.eq_ignore_ascii_case(&a.player)) {
+                names.push(a.player);
+            }
+        }
+        offline.retain(|n| !names.iter().any(|a| a.eq_ignore_ascii_case(n)));
         names.extend(offline);
         Ok((names, accounts))
     }
@@ -308,6 +329,15 @@ impl Split<'_> {
             .find(|a| a.name.eq_ignore_ascii_case(&name))
             .cloned();
         self.guests[i].game.split_auth = account.clone();
+        // Warpzone fork: a player plays as a Warpzone account; a new profile makes one.
+        if account.is_none() && horizon_warpzone::enabled() {
+            if horizon_warpzone::accounts::find(&name).is_none()
+                && let Err(e) = horizon_warpzone::accounts::create(&name)
+            {
+                log::warn!("Warpzone: no account for {name}: {e}");
+            }
+            horizon_warpzone::accounts::touch(&name);
+        }
         if account.is_none() && horizon_client::split_profiles::valid_name(&name) {
             horizon_client::split_profiles::store::restore(&profiles, &name)?;
         }
@@ -327,6 +357,8 @@ impl Split<'_> {
             horizon_hooks::engine::set_seat(turn);
             Some(new)
         };
+        // Warpzone fork: the account's own options from its other devices.
+        horizon_warpzone::options::pull(&name, &options, std::time::Duration::from_millis(1500));
         // The crates' stores load into the guest's seat, before its turn starts below.
         let turn = horizon_hooks::seat();
         horizon_hooks::engine::set_seat(self.guests[i].seat - 1);
@@ -370,6 +402,11 @@ impl Split<'_> {
             }
             return Err(e);
         }
+        // Warpzone fork: two players on one computer, each on their own account.
+        let host = self.host.options.player_name();
+        for player in [host.as_str(), name.as_str()] {
+            horizon_warpzone::achievements::unlock(player, horizon_warpzone::achievements::COUCH);
+        }
         self.guests[i].name = Some(name);
         self.guests[i].entered = false;
         Ok(())
@@ -381,6 +418,12 @@ impl Split<'_> {
         let mut changed = false;
         let mut i = 0;
         while i < self.guests.len() {
+            if let Some(name) = self.warpzone_requests(i) {
+                // Linked, or renamed: it plays as that account.
+                let page = &mut self.guests[i].game.ui.options.split_profiles;
+                page.renamed();
+                page.choice_of(name);
+            }
             if let Some(name) = self.guests[i]
                 .game
                 .ui
@@ -560,6 +603,19 @@ impl Split<'_> {
         if p1_left {
             self.host.split_hud.notice.clear();
         }
+        // Warpzone fork (drop-in, drop-out): a dropped Warpzone room connection is retried, and
+        // the players it took out of the world come back with it (`admit`), each on its own
+        // controller: P1's is retried (its Disconnected screen counts down), or a player's own
+        // dropped while P1 stayed.
+        let room = self
+            .host
+            .server_address()
+            .filter(|a| a.starts_with(horizon_client::net::WARPZONE))
+            .map(str::to_owned);
+        let p1_retries = p1_left && self.host.reconnect_pending();
+        if room.as_deref() != Some(self.back_after_drop.0.as_str()) {
+            self.back_after_drop = (room.clone().unwrap_or_default(), Vec::new());
+        }
         for k in (0..self.guests.len()).rev() {
             let g = &mut self.guests[k];
             g.entered |= g.game.remote.is_some() && g.game.player.is_some();
@@ -575,6 +631,18 @@ impl Split<'_> {
             let why = (!p1_left && g.game.error.is_none() && !playing)
                 .then(|| turned_away(&g.game))
                 .flatten();
+            let dropped = match &why {
+                Some(why) => {
+                    !horizon_client::reconnect::warpzone_final(why)
+                        && horizon_client::reconnect::allowed(why, None, false)
+                }
+                None => p1_retries,
+            };
+            if let (true, true, Some(name)) = (room.is_some() && dropped, g.entered, &g.name) {
+                self.back_after_drop.1.insert(0, (name.clone(), g.pad));
+                self.remove_guest(k);
+                continue;
+            }
             if let (true, Some(name), Some(why)) = (g.entered, &g.name, &why) {
                 self.host.split_hud.notice.raise(Notice::new(
                     NoticeId::PlayerLeft,
@@ -700,5 +768,87 @@ mod tests {
             server_gate(Some(false), false, || unreachable!(), true),
             Ok(())
         );
+    }
+}
+
+/// Warpzone fork: a profile page's request to the Warpzone server, running.
+pub(super) enum WarpzoneJob {
+    Account(
+        horizon_warpzone::accounts::Job<
+            std::result::Result<horizon_warpzone::accounts::Account, Failure>,
+        >,
+    ),
+    Code(horizon_warpzone::accounts::Job<std::result::Result<(String, u64), Failure>>),
+}
+
+use horizon_warpzone::accounts::Failure;
+
+/// A failure in the page's words.
+pub(in super::super) fn failure_text(f: &Failure) -> String {
+    use horizon_client::lang::{get_or, tr};
+    match f {
+        Failure::Taken(name) => tr("horizon.warpzone.name_taken", &[name]),
+        Failure::Refused(name, why) => {
+            format!("{} {why}", tr("horizon.warpzone.name_refused", &[name]))
+        }
+        Failure::BadCode => get_or(
+            "horizon.warpzone.link_bad_code",
+            "That code is wrong or has expired. Make a new one on your other device.",
+        ),
+        Failure::Offline => get_or(
+            "horizon.warpzone.offline",
+            "The Warpzone server can't be reached. Try again when you are online.",
+        ),
+        Failure::Other(e) => e.clone(),
+    }
+}
+
+impl Split<'_> {
+    /// Warpzone fork: guest `i`'s profile page asks the server (another name for a taken one,
+    /// a link code either way); the answer goes back onto the page. A linked or renamed
+    /// account's player name when it is ready to play.
+    fn warpzone_requests(&mut self, i: usize) -> Option<String> {
+        use horizon_client::lang::get_or;
+        let guest = &mut self.guests[i];
+        let page = &mut guest.game.ui.options.split_profiles;
+        if let Some(request) = page.take_request() {
+            use horizon_client::split_profiles::Request;
+            page.refused = None;
+            page.busy = Some(get_or(
+                "horizon.warpzone.asking",
+                "Asking the Warpzone server…",
+            ));
+            guest.warpzone_job = Some(match request {
+                Request::Rename { player, name } => {
+                    WarpzoneJob::Account(horizon_warpzone::accounts::rename(&player, &name))
+                }
+                Request::Link(code) => {
+                    WarpzoneJob::Account(horizon_warpzone::accounts::link(&code))
+                }
+                Request::LinkCode(player) => {
+                    WarpzoneJob::Code(horizon_warpzone::accounts::link_code(&player))
+                }
+            });
+        }
+        let job = guest.warpzone_job.as_ref()?;
+        let page = &mut guest.game.ui.options.split_profiles;
+        let mut played = None;
+        match job {
+            WarpzoneJob::Account(j) => match j.poll()? {
+                Ok(account) => {
+                    log::info!("Warpzone: profile {} ready", account.player);
+                    page.filled = false;
+                    played = Some(account.player);
+                }
+                Err(f) => page.refused = Some(failure_text(&f)),
+            },
+            WarpzoneJob::Code(j) => match j.poll()? {
+                Ok((code, _)) => page.show_code(code),
+                Err(f) => page.refused = Some(failure_text(&f)),
+            },
+        }
+        page.busy = None;
+        guest.warpzone_job = None;
+        played
     }
 }

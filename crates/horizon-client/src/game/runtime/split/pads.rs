@@ -183,6 +183,7 @@ impl Split<'_> {
             }
         }
         self.forget_lost();
+        self.seat_launcher_pads();
         // Presses in another window aren't asking to join this one.
         if !self.host.pad_has_window() {
             presses.clear();
@@ -201,6 +202,21 @@ impl Split<'_> {
             // the one controller pressed while P1 plays with the keyboard and mouse makes a
             // second player rather than taking P1's controls.
             let in_world = self.in_world();
+            // Warpzone fork: while the launcher's seats wait for their controllers, the first
+            // one pressed is P1's when P1 has none, then A gives each next one to the next seat.
+            if in_world && !self.waiting_seats.is_empty() {
+                if self.p1_pad.owner.is_none()
+                    && !self.p1_keyboard
+                    && self.host.settings.controller.enabled
+                {
+                    self.p1_pad.claim(id);
+                    self.fresh.push(id);
+                } else if button == Button::South {
+                    let (seat, _) = self.waiting_seats.remove(0);
+                    self.give_pad(seat, id);
+                }
+                continue;
+            }
             // The players waiting for a controller come first: the same kind back takes back
             // its player, another takes over the one waiting longest (`claim`). Only what that
             // passes on, with P1 the one waiting, goes to P1 here.
@@ -310,6 +326,46 @@ impl Split<'_> {
         joins
     }
 
+    /// Warpzone fork: each launcher seat takes the controller the launcher recorded for it
+    /// (`WARPZONE_PARTY`) once it is connected, without pressing anything.
+    fn seat_launcher_pads(&mut self) {
+        let guests = &self.guests;
+        self.waiting_seats
+            .retain(|&(seat, _)| guests.iter().any(|g| g.seat == seat && g.pad.is_none()));
+        if self.p1_pad.owner.is_some() {
+            self.p1_device = None;
+        }
+        if self.p1_device.is_none() && self.waiting_seats.iter().all(|(_, d)| d.is_none()) {
+            return;
+        }
+        let connected = self.pads.connected_models();
+        let mut taken: Vec<PadId> = self
+            .p1_pad
+            .owner
+            .into_iter()
+            .chain(self.guests.iter().filter_map(|g| g.pad))
+            .collect();
+        if let Some(device) = self.p1_device
+            && let Some(id) = horizon_warpzone::party::pick(device, &connected, &taken)
+        {
+            self.p1_device = None;
+            self.p1_pad.claim(id);
+            taken.push(id);
+        }
+        let mut k = 0;
+        while k < self.waiting_seats.len() {
+            let (seat, device) = self.waiting_seats[k];
+            match device.and_then(|d| horizon_warpzone::party::pick(d, &connected, &taken)) {
+                Some(id) => {
+                    self.waiting_seats.remove(k);
+                    self.give_pad(seat, id);
+                    taken.push(id);
+                }
+                None => k += 1,
+            }
+        }
+    }
+
     /// P1's Give Up Pad: its controller stops driving P1 and is offered to join, for a friend
     /// to press A (P1 plays on with the keyboard and mouse).
     pub(super) fn give_up_pad(&mut self) {
@@ -373,7 +429,7 @@ impl Split<'_> {
     }
 
     /// Player in `seat` plays with controller `id` (back, or another): its question goes.
-    fn give_pad(&mut self, seat: usize, id: PadId) {
+    pub(super) fn give_pad(&mut self, seat: usize, id: PadId) {
         self.fresh.push(id);
         let hud = if seat == 1 {
             self.p1_pad.claim(id);

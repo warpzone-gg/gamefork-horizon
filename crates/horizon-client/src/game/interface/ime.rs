@@ -47,7 +47,15 @@ impl Game<'_> {
 
     /// Allow the input method only while a text box has focus.
     pub(super) fn sync_ime(&mut self) {
-        let want = self.text_field_focused();
+        let mut want = self.text_field_focused();
+        // Warpzone fork: on Android the input method is the soft keyboard, which covers half
+        // the screen. It opens where the player means to type (chat, a sign, a book) or for a
+        // tap on the focused field, not for a search box that takes the focus by itself (Select
+        // World's covered the list's buttons).
+        if cfg!(target_os = "android") && want && !self.ime_allowed {
+            want = self.ime_tap || self.types_at_once();
+        }
+        self.ime_tap = false;
         if want != self.ime_allowed
             && let Some(window) = &self.window
         {
@@ -59,6 +67,25 @@ impl Game<'_> {
             if !want {
                 preedit::reset();
             }
+        }
+    }
+
+    /// Warpzone fork: screens opened to type in, which bring the soft keyboard at once.
+    fn types_at_once(&self) -> bool {
+        self.sign_edit.is_some()
+            || matches!(self.book, Some(BookScreen::Edit { .. }))
+            || (self.title.is_none()
+                && !self.dialog_open()
+                && matches!(self.screen, Screen::Chat | Screen::CommandBlock))
+    }
+
+    /// Warpzone fork (Android): a finger went down at window `y`; on the focused field's row
+    /// it asks for the soft keyboard (`sync_ime`).
+    #[cfg_attr(not(any(target_os = "android", test)), allow(dead_code))]
+    pub(super) fn ime_touch(&mut self, y: f64) {
+        if let Some([top, bottom]) = self.ime_row {
+            let margin = (bottom - top).max(8.0);
+            self.ime_tap |= (y as f32) >= top - margin && (y as f32) <= bottom + margin;
         }
     }
 
@@ -123,9 +150,11 @@ impl Game<'_> {
     pub(super) fn flush_ime(&mut self, hud: &mut HudBatch) {
         preedit::draw_overlay(hud, &self.gui.atlas);
         let Some([x0, y0, x1, y1]) = preedit::take_text_input_area() else {
+            self.ime_row = None;
             return;
         };
         let scale = hud.scale;
+        self.ime_row = Some([y0 * scale, y1 * scale]);
         let x = (x0 * scale).round() as i32;
         let y = (y0 * scale).round() as i32;
         let width = (((x1 - x0) * scale).round() as i32).max(1);

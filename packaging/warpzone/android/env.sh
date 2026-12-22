@@ -1,0 +1,12 @@
+# Warpzone fork: cross-compiling for Android (source after ../../../env.sh).
+NDK_BIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+export ANDROID_API="${ANDROID_API:-26}"
+export CC_aarch64_linux_android="$NDK_BIN/aarch64-linux-android$ANDROID_API-clang"
+export CXX_aarch64_linux_android="$NDK_BIN/aarch64-linux-android$ANDROID_API-clang++"
+export AR_aarch64_linux_android="$NDK_BIN/llvm-ar"
+export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
+export CC_x86_64_linux_android="$NDK_BIN/x86_64-linux-android$ANDROID_API-clang"
+export CXX_x86_64_linux_android="$NDK_BIN/x86_64-linux-android$ANDROID_API-clang++"
+export AR_x86_64_linux_android="$NDK_BIN/llvm-ar"
+export CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER="$CC_x86_64_linux_android"
+export NDK_STRIP="$NDK_BIN/llvm-strip"

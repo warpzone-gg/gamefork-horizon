@@ -301,13 +301,15 @@ pub(super) fn run_loading(
         delivered: false,
         handle: Some(loader),
         shown: false,
+        first_attempt: None,
         ui_at: None,
         title_drawn: false,
         menu,
         error: None,
+        background: false,
     };
     let mut app = App::Loading(Box::new(loading));
-    let result = EventLoop::new()?.run_app(&mut app);
+    let result = event_loop()?.run_app(&mut app);
     narrator::stop();
     match &mut app {
         // Ready: splitscreen around P1's game.

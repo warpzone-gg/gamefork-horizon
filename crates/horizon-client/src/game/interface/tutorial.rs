@@ -284,7 +284,8 @@ impl super::Game<'_> {
             .any(|action| self.keys.held(action))
                 || self
                     .input_move()
-                    .is_some_and(|[left, forward]| left.abs() > 0.3 || forward.abs() > 0.3))
+                    .is_some_and(|[left, forward]| left.abs() > 0.3 || forward.abs() > 0.3)
+                || self.tutorial_touch_moved())
         {
             self.tutorial.input();
         }
@@ -343,6 +344,17 @@ impl super::Game<'_> {
                 self.persist_tutorial_step();
             }
         }
+    }
+}
+
+impl super::Game<'_> {
+    /// Warpzone fork (Android): the on-screen stick counts as moving.
+    fn tutorial_touch_moved(&self) -> bool {
+        #[cfg(target_os = "android")]
+        if let Some([left, forward]) = self.touch_stick() {
+            return left.abs() > 0.3 || forward.abs() > 0.3;
+        }
+        false
     }
 }
 
@@ -456,6 +468,13 @@ impl super::Game<'_> {
             self.translate_with_fallback(description_key, description),
             &desc_args,
         )));
+        // Warpzone fork (Android): a touchscreen has no W, A, S, D or Space: the toast names
+        // the on-screen controls (game/warpzone/touch.rs).
+        #[cfg(target_os = "android")]
+        if let Some((touch_title, touch_description)) = super::touch::tutorial_text(hint) {
+            title = Text::literal(touch_title);
+            description = Some(Text::literal(touch_description));
+        }
         if !self.add_toast(mod_api::ToastKind::Tutorial, &mut title, &mut description) {
             return None;
         }

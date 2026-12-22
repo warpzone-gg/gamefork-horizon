@@ -22,7 +22,7 @@ use horizon_client::spans::startup;
 use horizon_client::{
     Result,
     audio::Audio,
-    lan::{Lan, MAX_PLAYERS, NetConfig, OwnerProfile, hub::HubConfig},
+    lan::{Lan, NetConfig, OwnerProfile, hub::HubConfig},
     settings::Settings,
     title::WorldOptions,
 };
@@ -260,7 +260,7 @@ impl Integrated {
     /// Splitscreen: `name` left; the game pauses again once every such player has. The owner's
     /// permissions it was given go with it (a LAN player could otherwise join under that name).
     pub fn leave_split(&self, name: &str) {
-        let uuid = horizon_protocol::crypto::offline_uuid(name);
+        let uuid = seat_uuid(name);
         self.flags
             .split_players
             .lock()
@@ -276,7 +276,7 @@ impl Integrated {
     /// Splitscreen: a connection through memory for another player on this machine, who gets
     /// the owner's permissions. `None` once the server has stopped.
     pub fn join_split(&self, name: &str) -> Option<horizon_protocol::connection::Pipe> {
-        let uuid = horizon_protocol::crypto::offline_uuid(name);
+        let uuid = seat_uuid(name);
         self.flags.split_players.lock().unwrap().push(uuid);
         self.flags.export_ticks.interrupt();
         let pipe = self
@@ -537,6 +537,13 @@ impl Game<'_> {
         create: Option<&WorldOptions>,
     ) -> Result<()> {
         self.client_logging_out();
+        // Warpzone fork: the world these players play now (in the main player's folder), for
+        // warp mode.
+        horizon_warpzone::warp::save(
+            &self.options.warp_ids,
+            folder,
+            if creative { "creative" } else { "survival" },
+        );
         horizon_client::command::vanilla::set_horizon_commands(
             self.options.pregen || horizon_hooks::engine::pregen_command(),
         );
@@ -554,9 +561,14 @@ impl Game<'_> {
         // offline profile. The owner is the world's player, so a world without
         // `singleplayer_uuid` (a Realms download, `renameAndDropPlayer`) finds the owner's
         // `players/data/<uuid>.dat` instead of starting a new player.
-        let owner = auth
-            .as_ref()
-            .map_or_else(|| offline_uuid(&player), |a| a.uuid);
+        // Warpzone fork: P1's Warpzone account names the character (`horizon_warpzone::identity`).
+        let owner = auth.as_ref().map_or_else(
+            || {
+                horizon_warpzone::identity::local(&player, offline_uuid(&player))
+                    .map_or_else(|| offline_uuid(&player), |p| p.uuid)
+            },
+            |a| a.uuid,
+        );
         let launch = Launch {
             rule_registry: rule_registry.clone(),
             folder: folder.to_owned(),
@@ -1066,7 +1078,8 @@ impl Game<'_> {
             levels: self.level_shapes,
             level_seeds: self.levels.runtime.seeds(),
             seed: self.level.seed,
-            max_players: MAX_PLAYERS,
+            // Warpzone fork: 16 (a Warpzone room) instead of 8.
+            max_players: horizon_client::lan::integrated_max_players(),
             // No player of its own: the hub runs without a host.
             integrated: true,
         };
@@ -1117,7 +1130,7 @@ impl Game<'_> {
             ..NetConfig::lan(
                 0,
                 format!("{} - {}", launch.player, self.level.name),
-                MAX_PLAYERS,
+                horizon_client::lan::integrated_max_players(),
             )
         };
         let settings = LanSettings {
@@ -2312,4 +2325,11 @@ pub(super) mod tests {
         };
         assert_eq!(server.stop().unwrap_err().to_string(), "disk write failed");
     }
+}
+
+/// Warpzone fork: the UUID a splitscreen seat logs in with: its Warpzone account's
+/// (`horizon_warpzone::identity`, as `lan/conn.rs` gives it), else vanilla's offline one.
+fn seat_uuid(name: &str) -> u128 {
+    let offline = horizon_protocol::crypto::offline_uuid(name);
+    horizon_warpzone::identity::local(name, offline).map_or(offline, |p| p.uuid)
 }

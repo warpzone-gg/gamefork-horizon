@@ -42,7 +42,8 @@ pub(super) fn show(looked_in: &std::path::Path, settings: &Settings) -> Result<(
         error: None,
     };
 
-    EventLoop::new()?.run_app(&mut app)?;
+    // Warpzone fork (Android): the activity's event loop.
+    super::event_loop()?.run_app(&mut app)?;
     app.error.map_or(Ok(()), Err)
 }
 

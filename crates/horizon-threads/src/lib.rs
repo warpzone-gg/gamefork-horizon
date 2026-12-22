@@ -841,6 +841,17 @@ pub fn stop_requests() -> u32 {
 
 static STOP_REQUESTS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
+/// Warpzone fork: ask the game to save and quit as a first stop signal does (warp mode's
+/// Switch Game, once the other game has started).
+pub fn request_stop() {
+    let _ = STOP_REQUESTS.compare_exchange(
+        0,
+        1,
+        std::sync::atomic::Ordering::SeqCst,
+        std::sync::atomic::Ordering::SeqCst,
+    );
+}
+
 /// Count stop requests from outside instead of dying on them: vanilla's "Client Shutdown Thread"
 /// (`Main.java`) halts the integrated server when the JVM shuts down, and the JVM does that on
 /// these signals, so a killed game still saves. The caller's event loop turns the first request

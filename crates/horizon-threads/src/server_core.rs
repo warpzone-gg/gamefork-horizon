@@ -335,8 +335,10 @@ mod os {
     type Id = (i32, u64);
 
     fn tid() -> i32 {
+        // Warpzone fork: the raw syscall, not glibc's gettid (2.30+): the PortMaster build links
+        // against glibc 2.27.
         // SAFETY: gettid takes nothing and can't fail.
-        unsafe { libc::gettid() }
+        unsafe { libc::syscall(libc::SYS_gettid) as i32 }
     }
 
     fn id(tid: i32) -> Option<Id> {

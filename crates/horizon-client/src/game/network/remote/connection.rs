@@ -920,6 +920,10 @@ impl Game<'_> {
         let single_player = match self.integrated.take() {
             Some(server) => {
                 server.stop()?;
+                // Warpzone fork: the saved world goes to P1's Warpzone account.
+                if !self.options.split_guest {
+                    super::super::warpzone_sync::closed(&self.options.player_name());
+                }
                 true
             }
             None => false,

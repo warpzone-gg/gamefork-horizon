@@ -4102,7 +4102,8 @@ impl Game<'_> {
         let max = self
             .lan
             .as_ref()
-            .map_or(horizon_client::lan::MAX_PLAYERS, |h| {
+            // Warpzone fork: 16 unless HORIZON_WARPZONE=0.
+            .map_or(horizon_client::lan::integrated_max_players(), |h| {
                 h.hub.lan.shared.max_players()
             });
         let uuids = ctx.has("uuids");

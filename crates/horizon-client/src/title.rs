@@ -396,6 +396,19 @@ pub enum Mode {
     Onboarding(Onboarding),
     /// `BanNoticeScreens`: a ConfirmLinkScreen `Gui.addInitialScreens` queued.
     BanNotice(crate::ban_notice::Notice),
+    /// Warpzone fork: a question of the Warpzone sync (a ConfirmScreen with its own buttons),
+    /// over the screen it came up on.
+    Question {
+        question: Question,
+        return_to: Box<Mode>,
+    },
+}
+/// Warpzone fork: what [`Mode::Question`] asks.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Question {
+    pub title: String,
+    pub message: String,
+    pub buttons: Vec<String>,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
@@ -417,6 +430,8 @@ pub enum Action {
     Play {
         folder: String,
     },
+    /// Warpzone fork: P1 picks another Warpzone account.
+    SwitchPlayer,
     Create {
         folder: String,
         name: String,
@@ -438,6 +453,8 @@ pub enum Action {
         selected: Vec<String>,
     },
 }
+/// Warpzone fork: the main menu's account button.
+const WARPZONE_PLAYER: u8 = 61;
 pub struct Title {
     rule_registry: std::sync::Arc<crate::gamerules::RuleRegistry>,
     /// The screen shown. Code here changes it through `set_mode`.
@@ -474,6 +491,9 @@ pub struct Title {
     credits_button: Cell<[f32; 4]>,
     /// `Minecraft.allowsMultiplayer()` once the account's attributes are known.
     pub allows_multiplayer: bool,
+    /// Warpzone fork: P1's Warpzone account: a button in the main menu's corner picks
+    /// another (each account has its own worlds and options).
+    pub warpzone_player: Option<String>,
     /// `TitleScreen.getMultiplayerDisabledReason` (a key), read with
     /// `allows_multiplayer`: the tooltip of the greyed Multiplayer and Realms buttons.
     multiplayer_disabled: &'static str,
@@ -486,6 +506,9 @@ pub struct Title {
     /// The backup a `BackupBeforeUpgrade` asked for opens its world when done; whether it
     /// was the question about customized or experimental settings, the last one asked.
     backup_then_open: Option<bool>,
+    /// Warpzone fork: the answer to the last [`Mode::Question`]: a button's index, `None` for
+    /// Escape. Taken once.
+    question_answer: Option<Option<usize>>,
     /// The backup `MissingMods` asked for: its world opens only once the backup is made.
     open_after_mods_backup: bool,
     /// The backup `OptimizeConfirm` asked for starts the optimization when done (with the
@@ -828,6 +851,7 @@ impl Mode {
             Self::MultiplayerWarning { .. } => "multiplayer_warning",
             Self::Onboarding(_) => "onboarding",
             Self::BanNotice(_) => "ban_notice",
+            Self::Question { .. } => "warpzone_question",
         }
     }
 }
@@ -992,12 +1016,14 @@ impl Title {
             warning_check: Cell::new([0.0; 4]),
             credits_button: Cell::new([0.0; 4]),
             allows_multiplayer: true,
+            warpzone_player: None,
             multiplayer_disabled: "title.multiplayer.disabled",
             ban_queue: Default::default(),
             ban_buttons: Cell::new([(0.0, 0.0); 3]),
             backup: None,
             backup_shown: Cell::new(false),
             backup_then_open: None,
+            question_answer: None,
             open_after_mods_backup: false,
             optimize_after_backup: None,
             restore_after_backup: false,
@@ -1505,6 +1531,30 @@ impl Title {
             return_to,
             alert: None,
         });
+    }
+    /// Warpzone fork: ask `question` now, if the title shows its main menu or the world list
+    /// (never over a screen the player works in). True when it shows.
+    pub fn ask(&mut self, question: Question) -> bool {
+        if !matches!(self.mode, Mode::Main | Mode::Select { .. }) {
+            return false;
+        }
+        let return_to = Box::new(std::mem::replace(&mut self.mode, Mode::Main));
+        self.set_mode(Mode::Question { question, return_to });
+        true
+    }
+    /// Warpzone fork: a question is on screen.
+    pub fn asking(&self) -> bool {
+        matches!(self.mode, Mode::Question { .. })
+    }
+    /// Warpzone fork: the answer to the question shown (a button's index; `None`: Escape).
+    pub fn take_answer(&mut self) -> Option<Option<usize>> {
+        self.question_answer.take()
+    }
+    /// Warpzone fork: worlds changed on disk (a download): the list reads them again.
+    pub fn reload_worlds(&mut self) {
+        if let Mode::Select { .. } = self.mode {
+            self.return_to_list(None);
+        }
     }
 
     /// A client-lib decision for the game to admit before applying it.
@@ -2272,6 +2322,10 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
                     join(&[&get("recover_world.done.title", "Recovery done"), &message]),
                 )
             }
+            Mode::Question { question, .. } => ScreenInfo::new(
+                "warpzone_question",
+                join(&[&question.title, &question.message]),
+            ),
             Mode::Error { message, alert, .. } => {
                 let title = match alert {
                     Some(Alert::Incompatible) => {
@@ -2734,6 +2788,7 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
             (Mode::Main, Some(7)) => Action::Accessibility,
             (Mode::Main, Some(9)) => Action::Mods,
             (Mode::Main, Some(6)) => Action::Language,
+            (Mode::Main, Some(WARPZONE_PLAYER)) => Action::SwitchPlayer,
             (Mode::Select { worlds, selected }, Some(10)) => {
                 match selected.and_then(|i| worlds.get(i)).cloned() {
                     Some(world) => self.play(world),
@@ -2985,6 +3040,12 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
                 Action::None
             }
             (Mode::Error { return_to, .. }, Some(39)) => {
+                let back = *return_to.clone();
+                self.set_mode(back);
+                Action::None
+            }
+            (Mode::Question { return_to, .. }, Some(id)) if id >= 200 => {
+                self.question_answer = Some(Some(usize::from(id - 200)));
                 let back = *return_to.clone();
                 self.set_mode(back);
                 Action::None
@@ -3968,6 +4029,10 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
                 self.back_from_world(&folder);
             }
             Mode::Error { return_to, .. } => self.set_mode(*return_to.clone()),
+            Mode::Question { return_to, .. } => {
+                self.question_answer = Some(None);
+                self.set_mode(*return_to.clone());
+            }
             Mode::CreateFlat { .. } => {
                 if matches!(&self.mode, Mode::CreateFlat { flat, .. } if flat.page == flat::Page::Presets)
                 {

@@ -13,9 +13,12 @@ pub mod device;
 /// A DualShock 4's output: its two handle motors (docs/controllers.md "Xbox One and DualShock 4
 /// output").
 pub mod dualshock;
-#[cfg(not(target_os = "ios"))]
+// Warpzone fork: on macOS the reports go over IOKit (`mac_hid`), without hidapi's C.
+#[cfg(target_os = "macos")]
+mod mac_hid;
+#[cfg(not(any(target_os = "ios", target_os = "macos")))]
 pub mod haptics;
-#[cfg(target_os = "ios")]
+#[cfg(any(target_os = "ios", target_os = "macos"))]
 #[path = "haptics_stub.rs"]
 pub mod haptics;
 #[cfg(not(target_os = "ios"))]

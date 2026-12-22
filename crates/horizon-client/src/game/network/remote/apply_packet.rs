@@ -62,6 +62,17 @@ impl Game<'_> {
                 self.debug_charts.ping.log(delay);
             }
             C::Login(p) => {
+                // Warpzone fork: in a friend's world through a Warpzone room.
+                if self.integrated.is_none()
+                    && self
+                        .server_address()
+                        .is_some_and(|a| a.starts_with(horizon_warpzone::ADDRESS_PREFIX))
+                {
+                    horizon_warpzone::achievements::unlock(
+                        &self.options.player_name(),
+                        horizon_warpzone::achievements::ROOM_GUEST,
+                    );
+                }
                 // A client's parts, from the tags it plays with.
                 if let Err(e) = self.resolve_parts() {
                     log::warn!("Horizon: {e}");

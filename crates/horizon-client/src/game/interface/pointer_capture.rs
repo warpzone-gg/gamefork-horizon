@@ -235,7 +235,15 @@ impl Game<'_> {
             if self.focused {
                 warp(window);
             }
-            self.capture_mode = if window.set_cursor_grab(CursorGrabMode::Locked).is_ok() {
+            self.capture_mode = if cfg!(target_os = "android") {
+                // Warpzone fork (Android): there is no pointer to grab (winit: not supported),
+                // but the touchscreen's drags turn the view (game/touch.rs), and the look
+                // applies only while the window holds the pointer: a finger's grab counts as
+                // held. A failed grab left `captured` false for good, and the frame's check
+                // below (`settle`: the grab the system holds is the one the game has) took
+                // the pointer again every frame, dropping each move as the first after a grab.
+                Some(CursorGrabMode::Locked)
+            } else if window.set_cursor_grab(CursorGrabMode::Locked).is_ok() {
                 Some(CursorGrabMode::Locked)
             } else if window.set_cursor_grab(CursorGrabMode::Confined).is_ok() {
                 Some(CursorGrabMode::Confined)

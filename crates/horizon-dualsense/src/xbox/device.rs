@@ -9,6 +9,9 @@ use crate::xbox::wgi;
 use crate::xbox::{Motors, Target};
 #[cfg(not(target_os = "ios"))]
 use crate::xbox::{bluetooth, is_xbox_one, magnitude, usb};
+// Warpzone fork: on macOS the same API over IOKit, without hidapi's C (`mac_hid`).
+#[cfg(target_os = "macos")]
+use crate::mac_hid as hidapi;
 #[cfg(not(target_os = "ios"))]
 use hidapi::{BusType, HidApi, HidDevice, HidError};
 #[cfg(not(target_os = "ios"))]

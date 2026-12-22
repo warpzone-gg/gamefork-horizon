@@ -495,6 +495,7 @@ impl Game<'_> {
             Screen::Advancements => "advancements",
             Screen::WorldOptions => "world-options",
             Screen::Friends => "friends",
+            Screen::Warp => "warp",
             Screen::Social => "social",
             Screen::ServerLinks => "server-links",
             Screen::ConfirmLink => "confirm-link",
@@ -769,6 +770,11 @@ impl Game<'_> {
             }
             Mode::Onboarding(_) => json!({ "mode": "accessibility-onboarding" }),
             Mode::BanNotice(_) => json!({ "mode": "ban-notice" }),
+            // Warpzone fork: a world sync question.
+            Mode::Question { question, .. } => json!({
+                "mode": "warpzone-question", "title": question.title,
+                "message": question.message, "buttons": question.buttons,
+            }),
         }
     }
 

@@ -492,6 +492,7 @@ fn screen_ids_are_distinct_and_stable() {
         Screen::Advancements,
         Screen::WorldOptions,
         Screen::Friends,
+        Screen::Warp,
         Screen::Social,
         Screen::CommandBlock,
         Screen::BlockEditor,

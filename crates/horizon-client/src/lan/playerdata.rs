@@ -121,6 +121,18 @@ pub fn load_disk(
     true
 }
 
+/// Warpzone fork: whether the player level.dat names (`player_uuid`) is another Warpzone
+/// player's character, not the owner's (P1 was someone else when the world was saved). The
+/// owner then plays, and keeps statistics and advancements, under their own UUID.
+pub fn names_someone_else(player_uuid: Option<[i32; 4]>, guest: &Guest) -> bool {
+    player_uuid.map(ints_uuid).is_some_and(|u| {
+        u != guest.uuid
+            && horizon_warpzone::identity::someone_else(u, &guest.name, |n| {
+                horizon_protocol::crypto::offline_uuid(n)
+            })
+    })
+}
+
 /// `PlayerList.loadPlayerData` for the world's single-player owner: the file
 /// level.dat names (`singleplayer_uuid`), as the world opening read it into
 /// `saved`, before the owner's own file. Builds that save the owner to the
@@ -135,6 +147,15 @@ pub fn load_owner(
     saved: Option<&Level>,
     prototypes: &crate::item_data::ItemPrototypes,
 ) -> bool {
+    // Warpzone fork: a world whose single player is another Warpzone player (P1 was someone
+    // else when it was saved) keeps that character theirs: this owner plays their own.
+    if names_someone_else(saved.and_then(|l| l.player_uuid), guest) {
+        log::info!(
+            "Warpzone: this world's player is someone else's; {} plays their own",
+            guest.name
+        );
+        return load(guest, world, prototypes);
+    }
     if let Some(level) = saved.filter(|l| l.singleplayer_file) {
         apply(guest, level, prototypes);
         return level.position.is_some();
@@ -146,6 +167,60 @@ pub fn load_owner(
         apply(guest, level, prototypes);
         level.position.is_some()
     })
+}
+
+/// Warpzone fork: a player whose character has no file under `uuid` yet takes the newest
+/// file of `earlier` (`horizon_warpzone::identity::earlier`), its `UUID` rewritten; the old
+/// file stays beside it as `.dat_offline`. Returns the UUID it moved from.
+pub fn adopt_earlier(world: &Path, uuid: u128, earlier: &[u128]) -> Option<u128> {
+    let file = path(world, uuid);
+    if file.is_file() || file.with_extension("dat_old").is_file() {
+        return None;
+    }
+    for &from in earlier.iter().filter(|&&from| from != uuid) {
+        let old = path(world, from);
+        let Some(mut tag) = read_dat(&old).or_else(|| read_dat(&old.with_extension("dat_old")))
+        else {
+            continue;
+        };
+        put(&mut tag, "UUID", uuid_tag(uuid_ints(uuid)));
+        if let Err(e) = write_dat(&file, tag) {
+            log::warn!("Horizon: cannot move playerdata to {}: {e}", file.display());
+            return None;
+        }
+        let _ = std::fs::rename(&old, old.with_extension("dat_offline"));
+        let _ = std::fs::rename(
+            old.with_extension("dat_old"),
+            old.with_extension("dat_old_offline"),
+        );
+        move_records(world, from, uuid);
+        return Some(from);
+    }
+    None
+}
+
+/// Warpzone fork: a character's statistics and advancements (`players/{stats,advancements}/
+/// <uuid>.json`) follow its player file to `to`, unless `to` has its own already; the old file
+/// stays beside it as `.json_offline`.
+pub fn move_records(world: &Path, from: u128, to: u128) {
+    for dir in ["stats", "advancements"] {
+        let folder = world.join("players").join(dir);
+        let old = folder.join(format!("{}.json", uuid_string(from)));
+        let new = folder.join(format!("{}.json", uuid_string(to)));
+        if from == to || new.is_file() || !old.is_file() {
+            continue;
+        }
+        match std::fs::copy(&old, &new) {
+            Ok(_) => {
+                let _ = std::fs::rename(&old, old.with_extension("json_offline"));
+            }
+            Err(e) => log::warn!(
+                "Horizon: cannot move {} to {}: {e}",
+                old.display(),
+                new.display()
+            ),
+        }
+    }
 }
 
 /// Save the world's single-player owner: its state into `level` (`store`), their file, written
@@ -257,6 +332,8 @@ pub fn migrate_owner(world: &Path, level: &mut Level, old: u128, new: u128) -> b
         // migration that went wrong never costs the player their inventory.
         let _ = std::fs::rename(&old_file, old_file.with_extension("dat_offline"));
         let _ = std::fs::rename(&old_old, old_file.with_extension("dat_old_offline"));
+        // Warpzone fork: its statistics and advancements go with it.
+        move_records(world, old, new);
     }
     level.player_uuid = Some(new_ints);
     // `saveDataTag`: `singleplayer_uuid` is the profile the world's player file is named

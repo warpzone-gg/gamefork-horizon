@@ -1797,7 +1797,13 @@ impl Game<'_> {
     /// The file name of a player's advancements and statistics: an
     /// integrated server's owner keeps single player's.
     fn records_uuid(&self, host: &LanHost, uuid: u128) -> Option<[i32; 4]> {
-        if host.owner.as_ref().is_some_and(|o| o.uuid == uuid) {
+        // Warpzone fork: an owner who plays their own character in a world whose level.dat
+        // names another Warpzone player's (`playerdata::names_someone_else`) keeps their own.
+        let someone_elses =
+            host.hub.guests.iter().any(|g| {
+                g.uuid == uuid && playerdata::names_someone_else(self.level.player_uuid, g)
+            });
+        if !someone_elses && host.owner.as_ref().is_some_and(|o| o.uuid == uuid) {
             self.level.player_uuid
         } else {
             Some(playerdata::uuid_ints(uuid))
@@ -3268,12 +3274,31 @@ impl Game<'_> {
         let owner = host.owner.as_mut();
         let tick = host.hub.ticks;
         let (guests, provenance) = host.hub.provenance_parts();
+        // Warpzone fork: a Warpzone player's character saved under an earlier UUID (their
+        // offline name, their key) moves to their account's first, with its statistics and
+        // advancements; also the owner's when level.dat names another player's character.
+        let mut moved = None;
+        let adopt = |g: &horizon_client::lan::guest::Guest| {
+            let offline = horizon_protocol::crypto::offline_uuid(&g.name);
+            let earlier = horizon_warpzone::identity::earlier(g.uuid, &g.name, offline);
+            playerdata::adopt_earlier(&root, g.uuid, &earlier)
+        };
         let Some((known, uuid, name)) = guests.update_connection(conn, |g| {
             // PlayerList.loadPlayerData: the owner gets the world's player file,
             // everyone else their own.
             let known = match owner.filter(|o| o.uuid == g.uuid) {
-                Some(o) => playerdata::load_owner(g, &root, o.saved.take().as_deref(), &prototypes),
-                None => playerdata::load_disk(g, &root, &prototypes, provenance.is_some()),
+                Some(o) => {
+                    let saved = o.saved.take();
+                    let saved = saved.as_deref();
+                    if playerdata::names_someone_else(saved.and_then(|l| l.player_uuid), g) {
+                        moved = adopt(g);
+                    }
+                    playerdata::load_owner(g, &root, saved, &prototypes)
+                }
+                None => {
+                    moved = adopt(g);
+                    playerdata::load_disk(g, &root, &prototypes, provenance.is_some())
+                }
             };
             if let Some(provenance) = provenance {
                 use horizon_core::provenance::{Pass, Place};
@@ -3293,6 +3318,17 @@ impl Game<'_> {
         }) else {
             return;
         };
+        // Warpzone fork: pets follow their owner's character to the account's UUID.
+        if let Some(from) = moved {
+            log::info!("Warpzone: {name}'s character moved to their account");
+            let (old, new) = (playerdata::uuid_ints(from), playerdata::uuid_ints(uuid));
+            for m in self.mobs.iter_mut() {
+                if m.extra.owner == Some(old) {
+                    m.extra.owner = Some(new);
+                }
+            }
+            self.warpzone_migrations.push((from, uuid));
+        }
         self.initialize_server_player(uuid, conn);
         self.native_player_load_from_file(uuid, &name, &playerdata::directory(&root));
         let Some(host) = self.lan.as_mut() else {
@@ -3308,6 +3344,12 @@ impl Game<'_> {
                     g.game_mode = default_mode;
                     // ServerPlayerGameMode.setGameModeForPlayer: the abilities of the mode chosen.
                     g.abilities.update_for_mode(default_mode);
+                }
+                // Warpzone fork (0.2.23): a room's spectator watches in spectator mode, and
+                // nothing of theirs is saved (as for a player a proxy released).
+                if horizon_warpzone::identity::is_watching(g.uuid) {
+                    g.game_mode = 3;
+                    g.released = true;
                 }
             })
             .is_none()

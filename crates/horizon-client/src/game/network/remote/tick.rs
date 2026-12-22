@@ -71,6 +71,22 @@ impl Game<'_> {
         if self.remote.as_ref().is_some_and(Remote::has_level) {
             self.send(S::ClientTickEnd(Empty));
         }
+        // Warpzone fork: `--warpzone-host` shares the first single-player world P1 is in.
+        #[cfg(feature = "friends")]
+        if self.options.warpzone_host
+            && self.integrated.is_some()
+            && self.title.is_none()
+            && self.remote.as_ref().is_some_and(|r| r.joined)
+        {
+            self.options.warpzone_host = false;
+            if let Err(e) = self.friends_start() {
+                log::warn!("Warpzone: --warpzone-host: {e}");
+            }
+        }
+        // The Warpzone room's code, announced in chat once it is there.
+        if self.integrated.is_some() {
+            self.tick_friends();
+        }
         Ok(())
     }
 
@@ -210,6 +226,10 @@ impl Game<'_> {
         // Player.tick's sleep counter (the darkening and the wake-up fade).
         self.sleep_timer =
             super::super::tick_sleep_timer(self.sleep_timer, self.sleeping.is_some());
+        // Warpzone fork (Android): fingers held still start breaking, a held hotbar slot
+        // drops, and the phone's own stick (`game/touch.rs`) drives the same analog move.
+        #[cfg(target_os = "android")]
+        self.touch_tick();
         if self.player.is_none() {
             return Ok(());
         }
@@ -225,6 +245,12 @@ impl Game<'_> {
         } else {
             self.input_move_rest();
             (None, false, None)
+        };
+        #[cfg(target_os = "android")]
+        let stick = if playing {
+            self.touch_stick().or(stick)
+        } else {
+            stick
         };
         let held = |action| playing && self.keys.held(action);
         let mut keys = Keys {
